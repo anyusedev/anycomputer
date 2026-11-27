@@ -250,7 +250,7 @@ fn main() {
             };
 
             // Forward audit events to the window, the tray and the on-screen indicator.
-            let indicator = Arc::new(indicator::Indicator::new(&handle)?);
+            let indicator = Arc::new(indicator::Indicator::new(&handle, controller.clone())?);
             let ticker = indicator.clone();
             tauri::async_runtime::spawn(async move {
                 let mut every = tokio::time::interval(std::time::Duration::from_secs(1));

@@ -21,8 +21,25 @@ pub struct Permissions {
 }
 
 pub fn check() -> Permissions {
-    // SAFETY: argument-less queries with no preconditions.
-    unsafe { Permissions { accessibility: AXIsProcessTrusted(), screen_recording: CGPreflightScreenCaptureAccess() } }
+    Permissions { accessibility: accessibility_granted(), screen_recording: screen_recording_granted() }
+}
+
+pub fn accessibility_granted() -> bool {
+    // SAFETY: argument-less query with no preconditions.
+    unsafe { AXIsProcessTrusted() }
+}
+
+pub fn screen_recording_granted() -> bool {
+    // SAFETY: argument-less query with no preconditions.
+    unsafe { CGPreflightScreenCaptureAccess() }
+}
+
+/// Error text for a missing permission, phrased for the model to relay.
+pub fn missing_permission(permission: &str, settings_pane: &str, then: &str) -> String {
+    format!(
+        "this app lacks the macOS {permission} permission; ask the user to allow it in System Settings > \
+         Privacy & Security > {settings_pane}, then {then}"
+    )
 }
 
 /// Show the system prompt for Screen Recording (once per app; afterwards
@@ -44,6 +61,8 @@ pub fn request_screen_recording() -> bool {
 use std::ffi::c_void;
 use std::sync::mpsc;
 use std::time::Duration;
+
+use crate::Error;
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
@@ -78,37 +97,39 @@ const K_UC_KEY_TRANSLATE_NO_DEAD_KEYS_MASK: u32 = 1;
 /// `shiftKey >> 8`, as UCKeyTranslate wants modifier state.
 const SHIFT_STATE: u32 = 0x02;
 
-/// What a virtual keycode types on the current layout. Main thread only.
+/// Releases a Core Foundation object when dropped.
+struct Owned(*mut c_void);
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        // SAFETY: we own one reference, from a TIS "Copy" function.
+        unsafe { CFRelease(self.0) }
+    }
+}
+
+/// The keycode that types `c` on the current layout, and whether it needs
+/// Shift. Main thread only.
 unsafe fn layout_scan(c: char) -> Option<(u16, bool)> {
+    // Some input methods (e.g. CJK) have no layout data; then use the
+    // ASCII-capable layout they type with.
+    let copy_fns: [unsafe extern "C" fn() -> *mut c_void; 2] =
+        [TISCopyCurrentKeyboardLayoutInputSource, TISCopyCurrentASCIICapableKeyboardLayoutInputSource];
+    // SAFETY (whole block): main thread, as the TIS APIs require; `layout`
+    // stays valid while `_source` (which owns it) is alive.
     unsafe {
-        let mut source = TISCopyCurrentKeyboardLayoutInputSource();
-        let mut data = if source.is_null() {
-            std::ptr::null()
-        } else {
-            TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)
-        };
-        if data.is_null() {
-            // Some input methods (e.g. CJK) have no layout data; use the
-            // ASCII-capable layout they type with.
-            if !source.is_null() {
-                CFRelease(source);
-            }
-            source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
+        let (_source, data) = copy_fns.into_iter().find_map(|copy| {
+            let source = copy();
             if source.is_null() {
                 return None;
             }
-            data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
-        }
-        if data.is_null() {
-            CFRelease(source);
-            return None;
-        }
+            let source = Owned(source);
+            let data = TISGetInputSourceProperty(source.0, kTISPropertyUnicodeKeyLayoutData);
+            (!data.is_null()).then_some((source, data))
+        })?;
         let layout = CFDataGetBytePtr(data);
         let kbd_type = LMGetKbdType() as u32;
-        let translate = |keycode: u16, modifiers: u32| -> Option<char> {
-            let mut dead = 0u32;
-            let mut len = 0usize;
-            let mut buf = [0u16; 4];
+        let types = |keycode: u16, modifiers: u32| {
+            let (mut dead, mut len, mut buf) = (0u32, 0usize, [0u16; 4]);
             let status = UCKeyTranslate(
                 layout,
                 keycode,
@@ -121,23 +142,17 @@ unsafe fn layout_scan(c: char) -> Option<(u16, bool)> {
                 &mut len,
                 buf.as_mut_ptr(),
             );
-            if status != 0 || len != 1 {
-                return None;
-            }
-            char::from_u32(buf[0] as u32)
+            status == 0 && len == 1 && char::from_u32(buf[0] as u32) == Some(c)
         };
-        let found = (0..128u16)
-            .find(|&k| translate(k, 0) == Some(c))
-            .map(|k| (k, false))
-            .or_else(|| (0..128u16).find(|&k| translate(k, SHIFT_STATE) == Some(c)).map(|k| (k, true)));
-        CFRelease(source);
-        found
+        [0, SHIFT_STATE].into_iter().find_map(|m| (0..128u16).find(|&k| types(k, m)).map(|k| (k, m == SHIFT_STATE)))
     }
 }
 
 /// The virtual keycode that types `c` on the current keyboard layout, and
-/// whether Shift is needed. Runs the lookup on the main thread.
-pub fn keycode_for_char(c: char) -> Result<(u16, bool), String> {
+/// whether Shift is needed. Runs the lookup on the main thread, with a
+/// timeout rather than `exec_sync`, so a main queue that nothing services
+/// gives an error instead of hanging the input thread forever.
+pub fn keycode_for_char(c: char) -> Result<(u16, bool), Error> {
     let (tx, rx) = mpsc::channel();
     dispatch2::DispatchQueue::main().exec_async(move || {
         // SAFETY: we are on the main queue, as the TIS APIs require.
@@ -145,7 +160,7 @@ pub fn keycode_for_char(c: char) -> Result<(u16, bool), String> {
     });
     match rx.recv_timeout(Duration::from_secs(2)) {
         Ok(Some(found)) => Ok(found),
-        Ok(None) => Err(format!("no key types {c:?} on the current keyboard layout")),
-        Err(_) => Err("the main thread did not answer a keyboard-layout lookup".into()),
+        Ok(None) => Err(Error::Input(format!("no key types {c:?} on the current keyboard layout"))),
+        Err(_) => Err(Error::Input("the main thread did not answer a keyboard-layout lookup".into())),
     }
 }

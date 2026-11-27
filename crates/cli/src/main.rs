@@ -58,14 +58,11 @@ fn main() -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     {
         std::thread::spawn(move || {
-            let code = match run(cli) {
-                Ok(()) => 0,
-                Err(e) => {
-                    eprintln!("Error: {e:?}");
-                    1
-                }
-            };
-            std::process::exit(code);
+            if let Err(e) = run(cli) {
+                eprintln!("Error: {e:?}");
+                std::process::exit(1);
+            }
+            std::process::exit(0);
         });
         dispatch2::dispatch_main();
     }

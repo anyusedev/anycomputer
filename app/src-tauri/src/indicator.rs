@@ -11,11 +11,11 @@
 //! excluded from screen capture where the OS allows it, so they don't get
 //! in the agent's way.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anycomputer::Event;
 use anycomputer::controller::Outcome;
+use anycomputer::{Controller, Event};
 use tauri::window::Color;
 use tauri::window::WindowBuilder;
 use tauri::{AppHandle, Manager, Monitor, WebviewUrl, WebviewWindowBuilder, Window};
@@ -47,11 +47,9 @@ const PARTS: [(Part, &str); 5] = [
 
 pub struct Indicator {
     app: AppHandle,
+    controller: Arc<Controller>,
     /// When the last agent action ran; `None` while hidden.
     last_action: Mutex<Option<Instant>>,
-    /// Actions that finish after a pause (e.g. the one in flight when the
-    /// user hit the hotkey) must not bring the indicator back.
-    paused: Mutex<bool>,
 }
 
 /// Logical (x, y, w, h) of a part on the given monitor's work area (the
@@ -72,7 +70,7 @@ fn geometry(part: Part, monitor: &Monitor) -> (f64, f64, f64, f64) {
 
 impl Indicator {
     /// Create the (hidden) indicator windows. Call from `setup`.
-    pub fn new(app: &AppHandle) -> tauri::Result<Self> {
+    pub fn new(app: &AppHandle, controller: Arc<Controller>) -> tauri::Result<Self> {
         let monitor = app.primary_monitor()?;
         for (part, label) in PARTS {
             let geom = monitor.as_ref().map(|m| geometry(part, m));
@@ -118,7 +116,7 @@ impl Indicator {
             // Click-through is set in `show()`: on Linux it needs the native
             // window, which doesn't exist until the window is first shown.
         }
-        Ok(Self { app: app.clone(), last_action: Mutex::new(None), paused: Mutex::new(false) })
+        Ok(Self { app: app.clone(), controller, last_action: Mutex::new(None) })
     }
 
     fn windows(&self) -> impl Iterator<Item = (Part, Window)> + '_ {
@@ -154,7 +152,9 @@ impl Indicator {
     pub fn on_event(&self, event: &Event) {
         match event {
             Event::Action { outcome: Outcome::Ok | Outcome::Failed(_), .. } => {
-                if *self.paused.lock().unwrap() {
+                // An action that finishes after a pause (e.g. the one in
+                // flight when the user hit the hotkey) must not bring it back.
+                if self.controller.is_paused() {
                     return;
                 }
                 let was_hidden = self.last_action.lock().unwrap().replace(Instant::now()).is_none();
@@ -163,12 +163,10 @@ impl Indicator {
                 }
             }
             Event::Paused { .. } => {
-                *self.paused.lock().unwrap() = true;
                 *self.last_action.lock().unwrap() = None;
                 self.hide();
             }
-            Event::Resumed { .. } => *self.paused.lock().unwrap() = false,
-            Event::Action { .. } => {}
+            _ => {}
         }
     }
 

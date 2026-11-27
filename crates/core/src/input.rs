@@ -4,8 +4,7 @@
 //! thread owns the handle and runs jobs sent to it. All coordinates here are
 //! global logical coordinates (see `screen.rs`).
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -22,11 +21,16 @@ type JobSender = mpsc::Sender<(Job, oneshot::Sender<Result<(), Error>>)>;
 /// again after a failed start, so the server can come up (and take
 /// screenshots) before macOS Accessibility is granted, and starts working
 /// as soon as it is, without a restart.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct Input {
-    tx: Arc<Mutex<Option<JobSender>>>,
+    state: Mutex<Starter>,
+}
+
+#[derive(Default)]
+struct Starter {
+    tx: Option<JobSender>,
     /// The macOS permission prompt is shown on the first attempt only.
-    prompted: Arc<AtomicBool>,
+    prompted: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,19 +42,21 @@ pub enum ScrollDirection {
 }
 
 impl Input {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// The input thread's sender, starting the thread if needed. Fails if the
     /// OS refuses an input connection (no X display, or on macOS while
     /// Accessibility permission is not granted).
     fn sender(&self) -> Result<JobSender, Error> {
-        let mut slot = self.tx.lock().unwrap();
-        if let Some(tx) = slot.as_ref() {
+        let mut state = self.state.lock().unwrap();
+        if let Some(tx) = &state.tx {
             return Ok(tx.clone());
         }
-        let prompt = !self.prompted.swap(true, Ordering::SeqCst);
+        let prompt = !std::mem::replace(&mut state.prompted, true);
+        // After the first attempt, don't spawn a thread that is bound to fail
+        // (and log an error) on every action until Accessibility is granted.
+        #[cfg(target_os = "macos")]
+        if !prompt && !crate::macos::accessibility_granted() {
+            return Err(start_error(enigo::NewConError::NoPermission));
+        }
         let (tx, rx) = mpsc::channel::<(Job, oneshot::Sender<Result<(), Error>>)>();
         let (ready_tx, ready_rx) = mpsc::channel();
         thread::Builder::new()
@@ -73,7 +79,7 @@ impl Input {
             })
             .map_err(|e| Error::Input(e.to_string()))?;
         ready_rx.recv().map_err(|_| Error::Input("input thread died".into()))??;
-        *slot = Some(tx.clone());
+        state.tx = Some(tx.clone());
         Ok(tx)
     }
 
@@ -94,13 +100,12 @@ impl Input {
     }
 
     pub async fn move_to(&self, x: i32, y: i32) -> Result<(), Error> {
-        self.run(move |e| e.move_mouse(x, y, Coordinate::Abs).map_err(input_err)).await
+        self.run(move |e| move_settled(e, x, y)).await
     }
 
     /// Click `count` times at the current position, with `modifiers` held.
     pub async fn click(&self, button: Button, count: u32, modifiers: Vec<Key>) -> Result<(), Error> {
         self.run(move |e| {
-            let modifiers = resolve(&modifiers)?;
             with_held(e, &modifiers, |e| {
                 for i in 0..count {
                     if i > 0 {
@@ -122,7 +127,7 @@ impl Input {
     /// single jump), release.
     pub async fn drag(&self, from: (i32, i32), to: (i32, i32)) -> Result<(), Error> {
         self.run(move |e| {
-            e.move_mouse(from.0, from.1, Coordinate::Abs).map_err(input_err)?;
+            move_settled(e, from.0, from.1)?;
             e.button(Button::Left, Direction::Press).map_err(input_err)?;
             let result = (|| {
                 const STEPS: i32 = 12;
@@ -132,7 +137,7 @@ impl Input {
                     let y = from.1 + (to.1 - from.1) * i / STEPS;
                     e.move_mouse(x, y, Coordinate::Abs).map_err(input_err)?;
                 }
-                Ok(())
+                settle(e, to.0, to.1)
             })();
             // Always release, even if a move failed.
             let release = e.button(Button::Left, Direction::Release).map_err(input_err);
@@ -149,7 +154,7 @@ impl Input {
             ScrollDirection::Left => (-amount, Axis::Horizontal),
             ScrollDirection::Right => (amount, Axis::Horizontal),
         };
-        self.run(move |e| with_held(e, &resolve(&modifiers)?, |e| e.scroll(len, axis).map_err(input_err))).await
+        self.run(move |e| with_held(e, &modifiers, |e| e.scroll(len, axis).map_err(input_err))).await
     }
 
     pub async fn type_text(&self, text: String) -> Result<(), Error> {
@@ -168,9 +173,9 @@ impl Input {
     pub async fn press_chords(&self, chords: Vec<Chord>) -> Result<(), Error> {
         self.run(move |e| {
             for chord in chords {
-                let keys = resolve(&chord.keys)?;
-                let (last, mods) = keys.split_last().expect("chord is never empty");
-                with_held(e, mods, |e| e.key(*last, Direction::Click).map_err(input_err))?;
+                // Pressing all keys in order and releasing in reverse is
+                // clicking the last one with the others held.
+                with_held(e, &chord.keys, |_| Ok(()))?;
                 thread::sleep(Duration::from_millis(15));
             }
             Ok(())
@@ -180,7 +185,7 @@ impl Input {
 
     pub async fn hold_chord(&self, chord: Chord, duration: Duration) -> Result<(), Error> {
         self.run(move |e| {
-            with_held(e, &resolve(&chord.keys)?, |_| {
+            with_held(e, &chord.keys, |_| {
                 thread::sleep(duration);
                 Ok(())
             })
@@ -198,7 +203,7 @@ fn resolve(keys: &[Key]) -> Result<Vec<Key>, Error> {
     for k in keys {
         match k {
             Key::Unicode(c) => {
-                let (code, shift) = crate::macos::keycode_for_char(*c).map_err(Error::Input)?;
+                let (code, shift) = crate::macos::keycode_for_char(*c)?;
                 if shift && !out.contains(&Key::Shift) {
                     out.push(Key::Shift);
                 }
@@ -215,12 +220,39 @@ fn resolve(keys: &[Key]) -> Result<Vec<Key>, Error> {
     Ok(keys.to_vec())
 }
 
+/// Move the pointer and wait until the OS reports it there. On macOS the
+/// move is applied asynchronously, and enigo posts button events at the
+/// *reported* position: without this, a click right after a move lands where
+/// the pointer used to be (and warps it back there).
+fn move_settled(e: &mut Enigo, x: i32, y: i32) -> Result<(), Error> {
+    e.move_mouse(x, y, Coordinate::Abs).map_err(input_err)?;
+    settle(e, x, y)
+}
+
+fn settle(e: &mut Enigo, x: i32, y: i32) -> Result<(), Error> {
+    const POLL: Duration = Duration::from_millis(2);
+    const LIMIT: Duration = Duration::from_millis(250);
+    let start = std::time::Instant::now();
+    loop {
+        let (px, py) = e.location().map_err(input_err)?;
+        if (px - x).abs() <= 1 && (py - y).abs() <= 1 {
+            return Ok(());
+        }
+        if start.elapsed() >= LIMIT {
+            return Err(Error::Input(format!("the pointer did not reach ({x}, {y}); it is at ({px}, {py})")));
+        }
+        thread::sleep(POLL);
+    }
+}
+
 /// Press `keys` in order, run `f`, then release them in reverse order. Keys
-/// are released even when `f` fails so nothing is left stuck down.
+/// are released even when `f` fails so nothing is left stuck down. Every key
+/// press goes through here, so character keys are resolved here.
 fn with_held(e: &mut Enigo, keys: &[Key], f: impl FnOnce(&mut Enigo) -> Result<(), Error>) -> Result<(), Error> {
+    let keys = resolve(keys)?;
     let mut pressed = Vec::with_capacity(keys.len());
     let mut result = Ok(());
-    for k in keys {
+    for k in &keys {
         match e.key(*k, Direction::Press) {
             Ok(()) => pressed.push(*k),
             Err(err) => {
@@ -241,11 +273,7 @@ fn with_held(e: &mut Enigo, keys: &[Key], f: impl FnOnce(&mut Enigo) -> Result<(
 fn start_error(e: enigo::NewConError) -> Error {
     #[cfg(target_os = "macos")]
     if matches!(e, enigo::NewConError::NoPermission) {
-        return Error::Input(
-            "this app lacks the macOS Accessibility permission needed to use the mouse and keyboard; ask the user \
-             to allow it in System Settings > Privacy & Security > Accessibility, then retry"
-                .into(),
-        );
+        return Error::Input(crate::macos::missing_permission("Accessibility", "Accessibility", "retry"));
     }
     Error::Input(format!("cannot open input connection: {e}"))
 }

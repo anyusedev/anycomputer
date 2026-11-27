@@ -182,12 +182,12 @@ impl Screen {
         // Without Screen Recording, macOS still "captures", but only the
         // wallpaper and an empty menu bar: refuse instead of misleading the model.
         #[cfg(target_os = "macos")]
-        if !crate::macos::check().screen_recording {
-            return Err(Error::Capture(
-                "this app lacks the macOS Screen Recording permission; ask the user to allow it in System \
-                 Settings > Privacy & Security > Screen & System Audio Recording, then restart this app"
-                    .into(),
-            ));
+        if !crate::macos::screen_recording_granted() {
+            return Err(Error::Capture(crate::macos::missing_permission(
+                "Screen Recording",
+                "Screen & System Audio Recording",
+                "restart this app",
+            )));
         }
         let monitor = self.monitor()?;
         let raw = monitor.capture_image().map_err(Error::capture)?;

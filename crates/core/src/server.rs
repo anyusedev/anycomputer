@@ -180,6 +180,9 @@ fn modifiers(text: &Option<String>) -> Result<Vec<Key>, Error> {
 }
 
 impl ComputerUseServer {
+    /// On macOS the process's main dispatch queue must be serviced (an app
+    /// event loop, or `dispatch_main` on the main thread): key presses look up
+    /// the keyboard layout there, and fail after a timeout otherwise.
     pub fn new(options: ServerOptions, controller: Arc<Controller>) -> Result<Self, Error> {
         Self::with_guard(options, controller, None)
     }
@@ -192,7 +195,7 @@ impl ComputerUseServer {
         Ok(Self {
             inner: Arc::new(Inner {
                 screen: Screen::new(options.display, options.bounds),
-                input: Input::new(),
+                input: Input::default(),
                 controller,
                 guard,
             }),
@@ -289,7 +292,10 @@ impl ComputerUseServer {
 
 #[tool_router]
 impl ComputerUseServer {
-    #[tool(description = "Take a screenshot of the screen. All coordinates you send are pixels in this image.")]
+    #[tool(
+        name = "computer_screenshot",
+        description = "Take a screenshot of the screen. All coordinates you send are pixels in this image."
+    )]
     async fn screenshot(&self, Parameters(_): Parameters<NoArgs>) -> ToolResult {
         self.act("screenshot", String::new(), || async {
             let (shot, _) = self.inner.screen.screenshot()?;
@@ -301,8 +307,11 @@ impl ComputerUseServer {
         .await
     }
 
-    #[tool(description = "View a region of the screen at full resolution, for reading small text. \
-        region is [x1, y1, x2, y2] in screenshot pixels; later actions still use full-screenshot coordinates.")]
+    #[tool(
+        name = "computer_zoom",
+        description = "View a region of the screen at full resolution, for reading small text. \
+        region is [x1, y1, x2, y2] in screenshot pixels; later actions still use full-screenshot coordinates."
+    )]
     async fn zoom(&self, Parameters(args): Parameters<ZoomArgs>) -> ToolResult {
         self.act("zoom", format!("{:?}", args.region), || async {
             let shot = self.inner.screen.zoom(args.region)?;
@@ -312,6 +321,7 @@ impl ComputerUseServer {
     }
 
     #[tool(
+        name = "computer_left_click",
         description = "Left-click at [x, y] (or at the pointer). Optional text holds modifier keys, e.g. \"shift\"."
     )]
     async fn left_click(&self, Parameters(args): Parameters<ClickArgs>) -> ToolResult {
@@ -333,7 +343,10 @@ impl ComputerUseServer {
         self.click("double_click", Button::Left, 2, args).await
     }
 
-    #[tool(description = "Triple-click at [x, y] (or at the pointer), e.g. to select a line.")]
+    #[tool(
+        name = "computer_triple_click",
+        description = "Triple-click at [x, y] (or at the pointer), e.g. to select a line."
+    )]
     async fn triple_click(&self, Parameters(args): Parameters<ClickArgs>) -> ToolResult {
         self.click("triple_click", Button::Left, 3, args).await
     }
@@ -350,7 +363,10 @@ impl ComputerUseServer {
         .await
     }
 
-    #[tool(description = "Press the left button at start_coordinate (or the pointer), drag to coordinate, release.")]
+    #[tool(
+        name = "computer_left_click_drag",
+        description = "Press the left button at start_coordinate (or the pointer), drag to coordinate, release."
+    )]
     async fn left_click_drag(&self, Parameters(args): Parameters<DragArgs>) -> ToolResult {
         self.act(
             "left_click_drag",
@@ -372,7 +388,10 @@ impl ComputerUseServer {
         .await
     }
 
-    #[tool(description = "Press and hold the left mouse button at [x, y] (or the pointer). Pair with left_mouse_up.")]
+    #[tool(
+        name = "computer_left_mouse_down",
+        description = "Press and hold the left mouse button at [x, y] (or the pointer). Pair with left_mouse_up."
+    )]
     async fn left_mouse_down(&self, Parameters(args): Parameters<OptionalCoordinateArgs>) -> ToolResult {
         self.mouse_button("left_mouse_down", Direction::Press, args.coordinate).await
     }
@@ -382,7 +401,10 @@ impl ComputerUseServer {
         self.mouse_button("left_mouse_up", Direction::Release, args.coordinate).await
     }
 
-    #[tool(description = "Scroll at [x, y] (or the pointer) by scroll_amount wheel clicks in scroll_direction.")]
+    #[tool(
+        name = "computer_scroll",
+        description = "Scroll at [x, y] (or the pointer) by scroll_amount wheel clicks in scroll_direction."
+    )]
     async fn scroll(&self, Parameters(args): Parameters<ScrollArgs>) -> ToolResult {
         let detail =
             format!("{:?} x{} {}", args.scroll_direction, args.scroll_amount, at(args.coordinate)).to_lowercase();
@@ -415,8 +437,11 @@ impl ComputerUseServer {
         .await
     }
 
-    #[tool(description = "Press a key or chord, xdotool style: \"Return\", \"ctrl+s\", \"cmd+shift+t\". \
-        Space-separate several to press them in order. On macOS, cmd/super is Command; on Linux it is Super.")]
+    #[tool(
+        name = "computer_key",
+        description = "Press a key or chord, xdotool style: \"Return\", \"ctrl+s\", \"cmd+shift+t\". \
+        Space-separate several to press them in order. On macOS, cmd/super is Command; on Linux it is Super."
+    )]
     async fn key(&self, Parameters(args): Parameters<KeyArgs>) -> ToolResult {
         self.act("key", args.text.clone(), || async {
             let chords = keys::parse_sequence(&args.text)?;
@@ -427,7 +452,10 @@ impl ComputerUseServer {
         .await
     }
 
-    #[tool(description = "Hold a key or chord down for duration seconds (max 10), then release it.")]
+    #[tool(
+        name = "computer_hold_key",
+        description = "Hold a key or chord down for duration seconds (max 10), then release it."
+    )]
     async fn hold_key(&self, Parameters(args): Parameters<HoldKeyArgs>) -> ToolResult {
         self.act("hold_key", format!("{} for {}s", args.text, args.duration), || async {
             if !(0.0..=MAX_HOLD_SECS).contains(&args.duration) {
