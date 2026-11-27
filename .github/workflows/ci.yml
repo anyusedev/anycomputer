@@ -1,0 +1,93 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  LINUX_DEPS: >-
+    libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+    libxdo-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libgbm-dev libegl-dev
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y $LINUX_DEPS
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build app (universal)
+        working-directory: app
+        run: npx -y @tauri-apps/cli@2 build --target universal-apple-darwin
+      - name: Build CLI (universal)
+        run: |
+          cargo build --release -p anycomputer-cli --target aarch64-apple-darwin
+          cargo build --release -p anycomputer-cli --target x86_64-apple-darwin
+          mkdir -p dist
+          lipo -create -output dist/anycomputer \
+            target/aarch64-apple-darwin/release/anycomputer \
+            target/x86_64-apple-darwin/release/anycomputer
+      - name: Package
+        run: |
+          B=target/universal-apple-darwin/release/bundle
+          cp $B/dmg/*.dmg dist/
+          # tar keeps the executable bits and signature that a plain zip would lose.
+          tar -czf dist/anycomputer-macos-app.tar.gz -C $B/macos anycomputer.app
+          tar -czf dist/anycomputer-cli-macos.tar.gz -C dist anycomputer
+          rm dist/anycomputer
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anycomputer-macos
+          path: dist/*
+
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y $LINUX_DEPS
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build app
+        working-directory: app
+        run: npx -y @tauri-apps/cli@2 build --bundles deb,appimage
+      - name: Build CLI
+        run: cargo build --release -p anycomputer-cli
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp target/release/bundle/deb/*.deb target/release/bundle/appimage/*.AppImage dist/
+          tar -czf dist/anycomputer-cli-linux-x86_64.tar.gz -C target/release anycomputer
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anycomputer-linux
+          path: dist/*

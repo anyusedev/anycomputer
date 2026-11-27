@@ -1,0 +1,111 @@
+//! Headless server: `anycomputer stdio` for local MCP clients that
+//! launch servers as subprocesses (Claude Code, Codex, Claude Desktop), or
+//! `anycomputer http` for clients that connect over Streamable HTTP.
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+
+use anycomputer::{ComputerUseServer, Controller, DisplaySelector, ScreenshotBounds, ServerOptions};
+use clap::{Parser, Subcommand};
+use rmcp::ServiceExt;
+use tokio_util::sync::CancellationToken;
+
+#[derive(Parser)]
+#[command(version, about)]
+struct Cli {
+    #[command(subcommand)]
+    transport: Option<Transport>,
+    /// Display to control (index into the OS display list). Default: primary.
+    #[arg(long, global = true)]
+    display: Option<usize>,
+    /// Largest screenshot width sent to the model.
+    #[arg(long, global = true, default_value_t = 1920)]
+    max_width: u32,
+    /// Largest screenshot height sent to the model.
+    #[arg(long, global = true, default_value_t = 1080)]
+    max_height: u32,
+    /// Don't pause when the pointer is moved by someone else between actions.
+    #[arg(long, global = true)]
+    no_takeover_detection: bool,
+}
+
+#[derive(Subcommand)]
+enum Transport {
+    /// Speak MCP over stdin/stdout (default).
+    Stdio,
+    /// Serve MCP over Streamable HTTP at http://127.0.0.1:<port>/mcp.
+    Http {
+        #[arg(long, default_value_t = 8765)]
+        port: u16,
+        /// Bearer token clients must send. Default: a fresh random one, printed at startup.
+        #[arg(long, env = "ANYCOMPUTER_TOKEN")]
+        token: Option<String>,
+    },
+}
+
+fn main() -> anyhow::Result<()> {
+    // Logs go to stderr: stdout carries the MCP protocol in stdio mode.
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .with_writer(std::io::stderr)
+        .init();
+
+    let cli = Cli::parse();
+
+    // On macOS some input calls (keyboard-layout lookups) must run on the
+    // main thread, so the main thread services the main dispatch queue and
+    // the server runs on another thread.
+    #[cfg(target_os = "macos")]
+    {
+        std::thread::spawn(move || {
+            let code = match run(cli) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("Error: {e:?}");
+                    1
+                }
+            };
+            std::process::exit(code);
+        });
+        dispatch2::dispatch_main();
+    }
+    #[cfg(not(target_os = "macos"))]
+    run(cli)
+}
+
+fn run(cli: Cli) -> anyhow::Result<()> {
+    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(serve(cli))
+}
+
+async fn serve(cli: Cli) -> anyhow::Result<()> {
+    let options = ServerOptions {
+        display: cli.display.map_or(DisplaySelector::Primary, DisplaySelector::Index),
+        bounds: ScreenshotBounds { max_width: cli.max_width, max_height: cli.max_height },
+        takeover_detection: !cli.no_takeover_detection,
+    };
+    let controller = Arc::new(Controller::new(options.takeover_detection));
+    let server = ComputerUseServer::new(options, controller)?;
+
+    match cli.transport.unwrap_or(Transport::Stdio) {
+        Transport::Stdio => {
+            let running = server.serve(rmcp::transport::stdio()).await?;
+            running.waiting().await?;
+        }
+        Transport::Http { port, token } => {
+            let token = token.unwrap_or_else(|| {
+                let t = anycomputer::http::generate_token();
+                eprintln!("Bearer token: {t}");
+                t
+            });
+            let cancel = CancellationToken::new();
+            let on_ctrl_c = cancel.clone();
+            tokio::spawn(async move {
+                let _ = tokio::signal::ctrl_c().await;
+                on_ctrl_c.cancel();
+            });
+            let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+            anycomputer::http::serve(addr, server, token, cancel).await?;
+        }
+    }
+    Ok(())
+}

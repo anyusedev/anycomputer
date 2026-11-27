@@ -1,0 +1,230 @@
+# anycomputer
+
+A desktop app (Tauri) and headless server that expose **this computer** as a
+computer-use target over [MCP](https://modelcontextprotocol.io): agents can
+take screenshots and use the mouse and keyboard. Targets **macOS** and
+**Linux (X11)**.
+
+Any MCP client can drive it: Claude Code, Claude Desktop, Codex, Cursor, or
+your own agent.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `crates/core` | Library: screen capture + coordinate mapping, input injection, the pause/takeover controller, MCP tools, HTTP transport |
+| `crates/cli` | `anycomputer` binary: headless server over stdio or HTTP |
+| `app/src-tauri` | Desktop app: tray menu, pause hotkey, HTTP server, window with connection details and a live activity log |
+| `app/ui` | The app window (plain HTML/JS, no build step) |
+
+## Tools
+
+The names and inputs mirror the actions of Claude's built-in computer-use
+tool, so an agent loop that uses the built-in tool can forward calls 1:1 (see
+[Using with Claude's built-in tool](#using-with-claudes-built-in-computer-use-tool)).
+
+| Tool | Input |
+|---|---|
+| `screenshot` | – (returns a PNG, at most 1920×1080 by default) |
+| `zoom` | `region: [x1, y1, x2, y2]`: full-resolution view of part of the screen |
+| `left_click`, `right_click`, `middle_click`, `double_click`, `triple_click` | `coordinate?: [x, y]`, `text?`: modifiers to hold, e.g. `"shift"` |
+| `mouse_move` | `coordinate` |
+| `left_click_drag` | `start_coordinate?`, `coordinate` |
+| `left_mouse_down`, `left_mouse_up` | `coordinate?` |
+| `scroll` | `coordinate?`, `scroll_direction` (`up`/`down`/`left`/`right`), `scroll_amount`, `text?` |
+| `type` | `text` |
+| `key` | `text`: xdotool-style, e.g. `"Return"`, `"ctrl+s"`, `"cmd+shift+t"`, `"ctrl+a Delete"` |
+| `hold_key` | `text`, `duration` (seconds, ≤ 10) |
+| `wait` | `duration` (seconds, ≤ 30) |
+| `cursor_position` | – |
+
+All coordinates are pixels in the latest screenshot. The server maps them to
+the OS coordinate space: on Retina Macs, screenshot pixels → points, and
+downscaled screenshots → full resolution. Failures come back as tool errors
+(`isError: true`) with a message the model can act on.
+
+## Safety model
+
+- **You can see when an agent is in control**: a pink frame around the
+  screen and an "Agent in control · ⌘⇧Esc to pause" label at the top appear
+  on the first agent action. They hide after 20 idle seconds or when control
+  is paused. Clicks pass through them, and they never take focus.
+- **Pause at any time**: tray menu, the window's Pause button, or the global
+  hotkey **⌘⇧Esc** (macOS) / **Ctrl+Shift+Esc** (Linux). The hotkey only
+  pauses; resuming is a deliberate click.
+- **Human takeover**: if the pointer moves between agent actions (you
+  grabbed the mouse), control pauses until you resume.
+- **Agents can't operate the app itself**: clicks, drags and scrolls on its
+  window are refused, and so is typing while it has focus. Otherwise an agent
+  could click Resume or reveal the token. While paused, every action
+  (including screenshots) is refused.
+- **Loopback + token**: HTTP listens on `127.0.0.1` only, requires
+  `Authorization: Bearer <token>`, and validates the `Host` header (against
+  DNS rebinding). The app stores its token in its data directory, readable
+  only by you (mode 0600).
+- **Audit log**: every action, refusal and pause shows in the window and in
+  the logs.
+
+Remote access (an agent in the cloud) should go through an authenticated
+tunnel or relay in front of the loopback server. Never bind a public
+interface.
+
+## Download a build
+
+Every push to `main` and every pull request runs the `ci` GitHub
+Actions workflow. Its run page has two artifacts:
+
+- `anycomputer-macos`: a universal (Apple Silicon + Intel) `.dmg`, the
+  same app as a `.tar.gz`, and the CLI.
+- `anycomputer-linux`: `.deb`, AppImage, and the CLI.
+
+The macOS app is ad-hoc signed, not notarized, so macOS blocks the
+downloaded copy ("damaged" or "unidentified developer"). After copying the
+app to Applications, clear the quarantine flag:
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/anycomputer.app"
+```
+
+Then open it and grant Screen Recording and Accessibility (see below).
+Each new ad-hoc build counts as a new app to macOS, so after installing a
+newer build, remove the old entries in those two settings and grant them
+again.
+
+## Build and run
+
+Prerequisites: Rust (stable, 1.90+).
+
+- **macOS**: Xcode Command Line Tools (`xcode-select --install`).
+- **Linux (Debian/Ubuntu)**:
+  ```bash
+  sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libgbm-dev libegl-dev
+  ```
+  The CLI alone needs only the X11/xcb, dbus, pipewire and gbm/egl ones.
+
+Desktop app (dev build):
+
+```bash
+cargo run -p anycomputer-app
+```
+
+Bundled app (`.app`/`.dmg` on macOS, `.deb`/AppImage on Linux):
+
+```bash
+cd app && npx @tauri-apps/cli@2 build
+```
+
+Headless server:
+
+```bash
+cargo run -p anycomputer-cli --release -- stdio
+```
+
+```bash
+cargo run -p anycomputer-cli --release -- http --port 8765
+```
+
+`http` prints a fresh token unless you pass `--token` or set
+`ANYCOMPUTER_TOKEN`. Other flags: `--display <index>`, `--max-width`,
+`--max-height`, `--no-takeover-detection`.
+
+### macOS permissions
+
+The app (or the terminal running the CLI) needs **Screen Recording** and
+**Accessibility** in System Settings → Privacy & Security. The app's window
+shows which are missing. Grants are tied to the code signature, so sign
+release builds with a stable identity, or every rebuild has to be granted
+again.
+
+### Linux
+
+Works on X11. On Wayland, screen capture goes through the desktop portal
+(the system asks for consent), and input injection works only for XWayland
+windows. Full Wayland input needs libei/RemoteDesktop portal support (see
+the roadmap).
+
+## Connect an agent
+
+The app's window shows these with your token filled in.
+
+**Claude Code** (app or `http` mode):
+
+```bash
+claude mcp add --transport http computer http://127.0.0.1:8765/mcp --header "Authorization: Bearer <token>"
+```
+
+**Claude Code** (stdio, no app needed):
+
+```bash
+claude mcp add computer -- /path/to/anycomputer stdio
+```
+
+**Codex** (`~/.codex/config.toml`), stdio:
+
+```toml
+[mcp_servers.computer]
+command = "/path/to/anycomputer"
+args = ["stdio"]
+```
+
+or HTTP to the app, on Codex versions that support streamable HTTP servers
+(check your version's docs for the exact keys):
+
+```toml
+[mcp_servers.computer]
+url = "http://127.0.0.1:8765/mcp"
+bearer_token_env_var = "ANYCOMPUTER_TOKEN"
+```
+
+In stdio mode each client starts its own server process, so the app's pause
+button and log don't cover it. Use the app over HTTP to get those.
+
+## Using with Claude's built-in computer-use tool
+
+If you run your own agent loop on the Claude API, you can declare the
+built-in computer toolset (`{"type": "computer_toolset_20260801"}`) instead
+of the MCP tools, and forward each call Claude makes to this server:
+
+- the `tool_use` block's `name` is the action (`left_click`, `zoom`, ...) →
+  call the MCP tool of the same name with the block's `input`;
+- return one `tool_result` per `tool_use`, all in the next user message, each
+  with `"toolset_name": "computer"`; only `screenshot` and `zoom` return
+  images, the rest return `OK`;
+- Claude may send several actions in one turn.
+
+The tool names and inputs here follow the action names of the earlier
+`computer_20251124` tool. Check the toolset's member schemas in the
+[computer use docs](https://platform.claude.com/docs/en/agents-and-tools/tool-use/computer-use-tool)
+before relying on 1:1 forwarding.
+
+## Testing
+
+```bash
+cargo test --workspace
+```
+
+Unit tests cover coordinate mapping (Retina, multi-monitor offsets, zoom
+crops), key parsing, the controller, and token handling. End-to-end runs so
+far:
+
+- Linux, under Xvfb: the CLI over stdio and HTTP, and the app over HTTP,
+  including the on-screen indicator under a real window manager (openbox).
+- macOS 27 on Apple Silicon: the signed app over HTTP, driving TextEdit
+  (click, type, key chords such as `cmd+s`, shifted keys), zoom, pointer
+  read-back, refusals on the app's own window, the pause hotkey, and the
+  indicator (shown on screen, absent from screenshots). Also the refusals
+  without Screen Recording or Accessibility.
+
+On macOS, Screen Recording takes effect after the app restarts;
+Accessibility takes effect immediately.
+
+## Roadmap
+
+- A tray icon that changes when paused.
+- Accessibility-tree tool (AX on macOS, AT-SPI on Linux) so agents can
+  target elements by name instead of by pixel.
+- App allow/deny lists, and blanking sensitive windows (e.g. password
+  managers) in screenshots.
+- Choosing the display in the app; a tool to list displays.
+- Wayland input via libei.
+- Remote access: a relay the app dials out to, with pairing and OAuth.

@@ -1,0 +1,255 @@
+//! Mouse and keyboard injection.
+//!
+//! `enigo` handles are not `Send` on every platform, so one dedicated OS
+//! thread owns the handle and runs jobs sent to it. All coordinates here are
+//! global logical coordinates (see `screen.rs`).
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::Duration;
+
+use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
+use tokio::sync::oneshot;
+
+use crate::Error;
+use crate::keys::Chord;
+
+type Job = Box<dyn FnOnce(&mut Enigo) -> Result<(), Error> + Send>;
+type JobSender = mpsc::Sender<(Job, oneshot::Sender<Result<(), Error>>)>;
+
+/// Handle to the input thread. The thread is started on first use, and
+/// again after a failed start, so the server can come up (and take
+/// screenshots) before macOS Accessibility is granted, and starts working
+/// as soon as it is, without a restart.
+#[derive(Clone, Default)]
+pub struct Input {
+    tx: Arc<Mutex<Option<JobSender>>>,
+    /// The macOS permission prompt is shown on the first attempt only.
+    prompted: Arc<AtomicBool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl Input {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The input thread's sender, starting the thread if needed. Fails if the
+    /// OS refuses an input connection (no X display, or on macOS while
+    /// Accessibility permission is not granted).
+    fn sender(&self) -> Result<JobSender, Error> {
+        let mut slot = self.tx.lock().unwrap();
+        if let Some(tx) = slot.as_ref() {
+            return Ok(tx.clone());
+        }
+        let prompt = !self.prompted.swap(true, Ordering::SeqCst);
+        let (tx, rx) = mpsc::channel::<(Job, oneshot::Sender<Result<(), Error>>)>();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        thread::Builder::new()
+            .name("input".into())
+            .spawn(move || {
+                let settings = Settings { open_prompt_to_get_permissions: prompt, ..Settings::default() };
+                let mut enigo = match Enigo::new(&settings) {
+                    Ok(e) => {
+                        let _ = ready_tx.send(Ok(()));
+                        e
+                    }
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(start_error(e)));
+                        return;
+                    }
+                };
+                for (job, reply) in rx {
+                    let _ = reply.send(job(&mut enigo));
+                }
+            })
+            .map_err(|e| Error::Input(e.to_string()))?;
+        ready_rx.recv().map_err(|_| Error::Input("input thread died".into()))??;
+        *slot = Some(tx.clone());
+        Ok(tx)
+    }
+
+    async fn run(&self, job: impl FnOnce(&mut Enigo) -> Result<(), Error> + Send + 'static) -> Result<(), Error> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.sender()?.send((Box::new(job), reply_tx)).map_err(|_| Error::Input("input thread stopped".into()))?;
+        reply_rx.await.map_err(|_| Error::Input("input thread stopped".into()))?
+    }
+
+    pub async fn location(&self) -> Result<(i32, i32), Error> {
+        let (tx, rx) = oneshot::channel();
+        self.run(move |e| {
+            let _ = tx.send(e.location().map_err(input_err)?);
+            Ok(())
+        })
+        .await?;
+        rx.await.map_err(|_| Error::Input("no location".into()))
+    }
+
+    pub async fn move_to(&self, x: i32, y: i32) -> Result<(), Error> {
+        self.run(move |e| e.move_mouse(x, y, Coordinate::Abs).map_err(input_err)).await
+    }
+
+    /// Click `count` times at the current position, with `modifiers` held.
+    pub async fn click(&self, button: Button, count: u32, modifiers: Vec<Key>) -> Result<(), Error> {
+        self.run(move |e| {
+            let modifiers = resolve(&modifiers)?;
+            with_held(e, &modifiers, |e| {
+                for i in 0..count {
+                    if i > 0 {
+                        thread::sleep(Duration::from_millis(40));
+                    }
+                    e.button(button, Direction::Click).map_err(input_err)?;
+                }
+                Ok(())
+            })
+        })
+        .await
+    }
+
+    pub async fn button(&self, button: Button, direction: Direction) -> Result<(), Error> {
+        self.run(move |e| e.button(button, direction).map_err(input_err)).await
+    }
+
+    /// Press at `from`, glide to `to` in small steps (many apps ignore a
+    /// single jump), release.
+    pub async fn drag(&self, from: (i32, i32), to: (i32, i32)) -> Result<(), Error> {
+        self.run(move |e| {
+            e.move_mouse(from.0, from.1, Coordinate::Abs).map_err(input_err)?;
+            e.button(Button::Left, Direction::Press).map_err(input_err)?;
+            let result = (|| {
+                const STEPS: i32 = 12;
+                for i in 1..=STEPS {
+                    thread::sleep(Duration::from_millis(12));
+                    let x = from.0 + (to.0 - from.0) * i / STEPS;
+                    let y = from.1 + (to.1 - from.1) * i / STEPS;
+                    e.move_mouse(x, y, Coordinate::Abs).map_err(input_err)?;
+                }
+                Ok(())
+            })();
+            // Always release, even if a move failed.
+            let release = e.button(Button::Left, Direction::Release).map_err(input_err);
+            result.and(release)
+        })
+        .await
+    }
+
+    pub async fn scroll(&self, direction: ScrollDirection, amount: u32, modifiers: Vec<Key>) -> Result<(), Error> {
+        let amount = amount as i32;
+        let (len, axis) = match direction {
+            ScrollDirection::Up => (-amount, Axis::Vertical),
+            ScrollDirection::Down => (amount, Axis::Vertical),
+            ScrollDirection::Left => (-amount, Axis::Horizontal),
+            ScrollDirection::Right => (amount, Axis::Horizontal),
+        };
+        self.run(move |e| with_held(e, &resolve(&modifiers)?, |e| e.scroll(len, axis).map_err(input_err))).await
+    }
+
+    pub async fn type_text(&self, text: String) -> Result<(), Error> {
+        self.run(move |e| {
+            // Type in chunks so long strings don't overrun the event queue.
+            let chars: Vec<char> = text.chars().collect();
+            for chunk in chars.chunks(50) {
+                e.text(&chunk.iter().collect::<String>()).map_err(input_err)?;
+                thread::sleep(Duration::from_millis(10));
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn press_chords(&self, chords: Vec<Chord>) -> Result<(), Error> {
+        self.run(move |e| {
+            for chord in chords {
+                let keys = resolve(&chord.keys)?;
+                let (last, mods) = keys.split_last().expect("chord is never empty");
+                with_held(e, mods, |e| e.key(*last, Direction::Click).map_err(input_err))?;
+                thread::sleep(Duration::from_millis(15));
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn hold_chord(&self, chord: Chord, duration: Duration) -> Result<(), Error> {
+        self.run(move |e| {
+            with_held(e, &resolve(&chord.keys)?, |_| {
+                thread::sleep(duration);
+                Ok(())
+            })
+        })
+        .await
+    }
+}
+
+/// On macOS, replace character keys with the raw keycode that types them on
+/// the current layout (plus Shift if needed). enigo's own lookup must run on
+/// the main thread and aborts the process from ours; see `macos.rs`.
+#[cfg(target_os = "macos")]
+fn resolve(keys: &[Key]) -> Result<Vec<Key>, Error> {
+    let mut out = Vec::with_capacity(keys.len() + 1);
+    for k in keys {
+        match k {
+            Key::Unicode(c) => {
+                let (code, shift) = crate::macos::keycode_for_char(*c).map_err(Error::Input)?;
+                if shift && !out.contains(&Key::Shift) {
+                    out.push(Key::Shift);
+                }
+                out.push(Key::Other(code as u32));
+            }
+            other => out.push(*other),
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn resolve(keys: &[Key]) -> Result<Vec<Key>, Error> {
+    Ok(keys.to_vec())
+}
+
+/// Press `keys` in order, run `f`, then release them in reverse order. Keys
+/// are released even when `f` fails so nothing is left stuck down.
+fn with_held(e: &mut Enigo, keys: &[Key], f: impl FnOnce(&mut Enigo) -> Result<(), Error>) -> Result<(), Error> {
+    let mut pressed = Vec::with_capacity(keys.len());
+    let mut result = Ok(());
+    for k in keys {
+        match e.key(*k, Direction::Press) {
+            Ok(()) => pressed.push(*k),
+            Err(err) => {
+                result = Err(input_err(err));
+                break;
+            }
+        }
+    }
+    if result.is_ok() {
+        result = f(e);
+    }
+    for k in pressed.iter().rev() {
+        let _ = e.key(*k, Direction::Release);
+    }
+    result
+}
+
+fn start_error(e: enigo::NewConError) -> Error {
+    #[cfg(target_os = "macos")]
+    if matches!(e, enigo::NewConError::NoPermission) {
+        return Error::Input(
+            "this app lacks the macOS Accessibility permission needed to use the mouse and keyboard; ask the user \
+             to allow it in System Settings > Privacy & Security > Accessibility, then retry"
+                .into(),
+        );
+    }
+    Error::Input(format!("cannot open input connection: {e}"))
+}
+
+fn input_err(e: enigo::InputError) -> Error {
+    Error::Input(e.to_string())
+}
