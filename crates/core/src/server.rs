@@ -297,7 +297,7 @@ impl ComputerUseServer {
         description = "Take a screenshot of the screen. All coordinates you send are pixels in this image."
     )]
     async fn screenshot(&self, Parameters(_): Parameters<NoArgs>) -> ToolResult {
-        self.act("screenshot", String::new(), || async {
+        self.act("computer_screenshot", String::new(), || async {
             let (shot, _) = self.inner.screen.screenshot()?;
             Ok(CallToolResult::success(vec![
                 ContentBlock::image(shot.png_base64, "image/png"),
@@ -313,7 +313,7 @@ impl ComputerUseServer {
         region is [x1, y1, x2, y2] in screenshot pixels; later actions still use full-screenshot coordinates."
     )]
     async fn zoom(&self, Parameters(args): Parameters<ZoomArgs>) -> ToolResult {
-        self.act("zoom", format!("{:?}", args.region), || async {
+        self.act("computer_zoom", format!("{:?}", args.region), || async {
             let shot = self.inner.screen.zoom(args.region)?;
             Ok(CallToolResult::success(vec![ContentBlock::image(shot.png_base64, "image/png")]))
         })
@@ -325,22 +325,22 @@ impl ComputerUseServer {
         description = "Left-click at [x, y] (or at the pointer). Optional text holds modifier keys, e.g. \"shift\"."
     )]
     async fn left_click(&self, Parameters(args): Parameters<ClickArgs>) -> ToolResult {
-        self.click("left_click", Button::Left, 1, args).await
+        self.click("computer_left_click", Button::Left, 1, args).await
     }
 
-    #[tool(description = "Right-click at [x, y] (or at the pointer).")]
+    #[tool(name = "computer_right_click", description = "Right-click at [x, y] (or at the pointer).")]
     async fn right_click(&self, Parameters(args): Parameters<ClickArgs>) -> ToolResult {
-        self.click("right_click", Button::Right, 1, args).await
+        self.click("computer_right_click", Button::Right, 1, args).await
     }
 
-    #[tool(description = "Middle-click at [x, y] (or at the pointer).")]
+    #[tool(name = "computer_middle_click", description = "Middle-click at [x, y] (or at the pointer).")]
     async fn middle_click(&self, Parameters(args): Parameters<ClickArgs>) -> ToolResult {
-        self.click("middle_click", Button::Middle, 1, args).await
+        self.click("computer_middle_click", Button::Middle, 1, args).await
     }
 
-    #[tool(description = "Double-click at [x, y] (or at the pointer).")]
+    #[tool(name = "computer_double_click", description = "Double-click at [x, y] (or at the pointer).")]
     async fn double_click(&self, Parameters(args): Parameters<ClickArgs>) -> ToolResult {
-        self.click("double_click", Button::Left, 2, args).await
+        self.click("computer_double_click", Button::Left, 2, args).await
     }
 
     #[tool(
@@ -348,12 +348,12 @@ impl ComputerUseServer {
         description = "Triple-click at [x, y] (or at the pointer), e.g. to select a line."
     )]
     async fn triple_click(&self, Parameters(args): Parameters<ClickArgs>) -> ToolResult {
-        self.click("triple_click", Button::Left, 3, args).await
+        self.click("computer_triple_click", Button::Left, 3, args).await
     }
 
-    #[tool(description = "Move the pointer to [x, y] without clicking.")]
+    #[tool(name = "computer_mouse_move", description = "Move the pointer to [x, y] without clicking.")]
     async fn mouse_move(&self, Parameters(args): Parameters<CoordinateArgs>) -> ToolResult {
-        self.act("mouse_move", at(Some(args.coordinate)), || async {
+        self.act("computer_mouse_move", at(Some(args.coordinate)), || async {
             let [x, y] = args.coordinate;
             let target = self.inner.screen.map()?.to_logical(x, y)?;
             self.inner.input.move_to(target.0, target.1).await?;
@@ -369,7 +369,7 @@ impl ComputerUseServer {
     )]
     async fn left_click_drag(&self, Parameters(args): Parameters<DragArgs>) -> ToolResult {
         self.act(
-            "left_click_drag",
+            "computer_left_click_drag",
             format!("{} to {}", at(args.start_coordinate), at(Some(args.coordinate))),
             || async {
                 let map = self.inner.screen.map()?;
@@ -393,12 +393,12 @@ impl ComputerUseServer {
         description = "Press and hold the left mouse button at [x, y] (or the pointer). Pair with left_mouse_up."
     )]
     async fn left_mouse_down(&self, Parameters(args): Parameters<OptionalCoordinateArgs>) -> ToolResult {
-        self.mouse_button("left_mouse_down", Direction::Press, args.coordinate).await
+        self.mouse_button("computer_left_mouse_down", Direction::Press, args.coordinate).await
     }
 
-    #[tool(description = "Release the left mouse button at [x, y] (or the pointer).")]
+    #[tool(name = "computer_left_mouse_up", description = "Release the left mouse button at [x, y] (or the pointer).")]
     async fn left_mouse_up(&self, Parameters(args): Parameters<OptionalCoordinateArgs>) -> ToolResult {
-        self.mouse_button("left_mouse_up", Direction::Release, args.coordinate).await
+        self.mouse_button("computer_left_mouse_up", Direction::Release, args.coordinate).await
     }
 
     #[tool(
@@ -408,7 +408,7 @@ impl ComputerUseServer {
     async fn scroll(&self, Parameters(args): Parameters<ScrollArgs>) -> ToolResult {
         let detail =
             format!("{:?} x{} {}", args.scroll_direction, args.scroll_amount, at(args.coordinate)).to_lowercase();
-        self.act("scroll", with_mods(detail, &args.text), || async {
+        self.act("computer_scroll", with_mods(detail, &args.text), || async {
             if args.scroll_amount == 0 || args.scroll_amount > MAX_SCROLL {
                 return Err(Error::InvalidArgument(format!("scroll_amount must be 1-{MAX_SCROLL}")));
             }
@@ -426,10 +426,10 @@ impl ComputerUseServer {
         .await
     }
 
-    #[tool(name = "type", description = "Type text at the keyboard focus.")]
+    #[tool(name = "computer_type", description = "Type text at the keyboard focus.")]
     async fn type_text(&self, Parameters(args): Parameters<TypeArgs>) -> ToolResult {
         let detail = format!("{} chars", args.text.chars().count());
-        self.act("type", detail, || async {
+        self.act("computer_type", detail, || async {
             self.guard_keyboard()?;
             self.inner.input.type_text(args.text).await?;
             Ok(CallToolResult::success(vec![ContentBlock::text("OK")]))
@@ -443,7 +443,7 @@ impl ComputerUseServer {
         Space-separate several to press them in order. On macOS, cmd/super is Command; on Linux it is Super."
     )]
     async fn key(&self, Parameters(args): Parameters<KeyArgs>) -> ToolResult {
-        self.act("key", args.text.clone(), || async {
+        self.act("computer_key", args.text.clone(), || async {
             let chords = keys::parse_sequence(&args.text)?;
             self.guard_keyboard()?;
             self.inner.input.press_chords(chords).await?;
@@ -457,7 +457,7 @@ impl ComputerUseServer {
         description = "Hold a key or chord down for duration seconds (max 10), then release it."
     )]
     async fn hold_key(&self, Parameters(args): Parameters<HoldKeyArgs>) -> ToolResult {
-        self.act("hold_key", format!("{} for {}s", args.text, args.duration), || async {
+        self.act("computer_hold_key", format!("{} for {}s", args.text, args.duration), || async {
             if !(0.0..=MAX_HOLD_SECS).contains(&args.duration) {
                 return Err(Error::InvalidArgument(format!("duration must be 0-{MAX_HOLD_SECS} seconds")));
             }
@@ -469,7 +469,7 @@ impl ComputerUseServer {
         .await
     }
 
-    #[tool(description = "Wait duration seconds (max 30), e.g. for a page to load.")]
+    #[tool(name = "computer_wait", description = "Wait duration seconds (max 30), e.g. for a page to load.")]
     async fn wait(&self, Parameters(args): Parameters<WaitArgs>) -> ToolResult {
         if !(0.0..=MAX_WAIT_SECS).contains(&args.duration) {
             return ok_text(format!("duration must be 0-{MAX_WAIT_SECS} seconds")).map(|mut r| {
@@ -481,9 +481,9 @@ impl ComputerUseServer {
         ok_text("OK")
     }
 
-    #[tool(description = "Get the pointer position as [x, y] in screenshot pixels.")]
+    #[tool(name = "computer_cursor_position", description = "Get the pointer position as [x, y] in screenshot pixels.")]
     async fn cursor_position(&self, Parameters(_): Parameters<NoArgs>) -> ToolResult {
-        self.act("cursor_position", String::new(), || async {
+        self.act("computer_cursor_position", String::new(), || async {
             let (lx, ly) = self.inner.input.location().await?;
             let text = match self.inner.screen.map()?.from_logical(lx, ly) {
                 Some((x, y)) => format!("[{x}, {y}]"),

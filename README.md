@@ -19,24 +19,27 @@ your own agent.
 
 ## Tools
 
-The names and inputs mirror the actions of Claude's built-in computer-use
-tool, so an agent loop that uses the built-in tool can forward calls 1:1 (see
+Naming convention: tools that work on every supported OS are
+`computer_*`; OS-specific tools get the OS as prefix (`macos_*`, none yet).
+After the prefix, names and inputs mirror the actions of Claude's built-in
+computer-use tool, so an agent loop that uses the built-in tool can forward
+calls by adding `computer_` (see
 [Using with Claude's built-in tool](#using-with-claudes-built-in-computer-use-tool)).
 
 | Tool | Input |
 |---|---|
-| `screenshot` | – (returns a PNG, at most 1920×1080 by default) |
-| `zoom` | `region: [x1, y1, x2, y2]`: full-resolution view of part of the screen |
-| `left_click`, `right_click`, `middle_click`, `double_click`, `triple_click` | `coordinate?: [x, y]`, `text?`: modifiers to hold, e.g. `"shift"` |
-| `mouse_move` | `coordinate` |
-| `left_click_drag` | `start_coordinate?`, `coordinate` |
-| `left_mouse_down`, `left_mouse_up` | `coordinate?` |
-| `scroll` | `coordinate?`, `scroll_direction` (`up`/`down`/`left`/`right`), `scroll_amount`, `text?` |
-| `type` | `text` |
-| `key` | `text`: xdotool-style, e.g. `"Return"`, `"ctrl+s"`, `"cmd+shift+t"`, `"ctrl+a Delete"` |
-| `hold_key` | `text`, `duration` (seconds, ≤ 10) |
-| `wait` | `duration` (seconds, ≤ 30) |
-| `cursor_position` | – |
+| `computer_screenshot` | – (returns a PNG, at most 1920×1080 by default) |
+| `computer_zoom` | `region: [x1, y1, x2, y2]`: full-resolution view of part of the screen |
+| `computer_left_click`, `computer_right_click`, `computer_middle_click`, `computer_double_click`, `computer_triple_click` | `coordinate?: [x, y]`, `text?`: modifiers to hold, e.g. `"shift"` |
+| `computer_mouse_move` | `coordinate` |
+| `computer_left_click_drag` | `start_coordinate?`, `coordinate` |
+| `computer_left_mouse_down`, `computer_left_mouse_up` | `coordinate?` |
+| `computer_scroll` | `coordinate?`, `scroll_direction` (`up`/`down`/`left`/`right`), `scroll_amount`, `text?` |
+| `computer_type` | `text` |
+| `computer_key` | `text`: xdotool-style, e.g. `"Return"`, `"ctrl+s"`, `"cmd+shift+t"`, `"ctrl+a Delete"` |
+| `computer_hold_key` | `text`, `duration` (seconds, ≤ 10) |
+| `computer_wait` | `duration` (seconds, ≤ 30) |
+| `computer_cursor_position` | – |
 
 All coordinates are pixels in the latest screenshot. The server maps them to
 the OS coordinate space: on Retina Macs, screenshot pixels → points, and
@@ -186,13 +189,13 @@ built-in computer toolset (`{"type": "computer_toolset_20260801"}`) instead
 of the MCP tools, and forward each call Claude makes to this server:
 
 - the `tool_use` block's `name` is the action (`left_click`, `zoom`, ...) →
-  call the MCP tool of the same name with the block's `input`;
+  call the MCP tool `computer_<action>` with the block's `input`;
 - return one `tool_result` per `tool_use`, all in the next user message, each
   with `"toolset_name": "computer"`; only `screenshot` and `zoom` return
   images, the rest return `OK`;
 - Claude may send several actions in one turn.
 
-The tool names and inputs here follow the action names of the earlier
+The tool names (after the prefix) and inputs here follow the action names of the earlier
 `computer_20251124` tool. Check the toolset's member schemas in the
 [computer use docs](https://platform.claude.com/docs/en/agents-and-tools/tool-use/computer-use-tool)
 before relying on 1:1 forwarding.
