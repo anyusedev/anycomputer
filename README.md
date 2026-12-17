@@ -231,3 +231,10 @@ Accessibility takes effect immediately.
 - Choosing the display in the app; a tool to list displays.
 - Wayland input via libei.
 - Remote access: a relay the app dials out to, with pairing and OAuth.
+
+## License
+
+anycomputer is licensed under the GNU Affero General Public License v3.0
+(`AGPL-3.0-only`). See [LICENSE](LICENSE). If you run a modified version
+that users interact with over a network, the AGPL requires you to offer
+them its source code.
