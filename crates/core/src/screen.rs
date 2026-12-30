@@ -6,8 +6,9 @@
 //!   to the model. Every coordinate the model sends is in this space, and
 //!   `zoom` does not change it.
 //! * **Logical space**: what the OS input APIs take. On macOS this is points
-//!   (a Retina display is 2 physical pixels per point); on Linux/X11 it is
-//!   pixels. `xcap` reports monitor position and size in this space on both.
+//!   (a Retina display is 2 physical pixels per point); on Linux/X11 and
+//!   Windows it is pixels. `xcap` reports monitor position and size in this
+//!   space on all of them.
 //! * **Physical space**: pixels of the raw capture.
 //!
 //! `ScreenMap` converts screenshot space to logical space for input, and to
@@ -160,6 +161,9 @@ impl Screen {
         let logical = (monitor.width().map_err(Error::capture)?, monitor.height().map_err(Error::capture)?);
         let physical = match physical {
             Some(p) => p,
+            // `scale_factor` is the display scaling setting on Windows, where
+            // logical space is already physical pixels.
+            None if cfg!(windows) => logical,
             None => {
                 let scale = monitor.scale_factor().map_err(Error::capture)? as f64;
                 ((logical.0 as f64 * scale).round() as u32, (logical.1 as f64 * scale).round() as u32)

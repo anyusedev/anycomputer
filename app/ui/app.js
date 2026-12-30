@@ -44,12 +44,17 @@ function render() {
   $("url").textContent = state.url;
   $("token").textContent = tokenShown ? state.token : "••••••••••••••••";
   $("reveal").textContent = tokenShown ? "Hide" : "Show";
-  $("hotkey").textContent = state.platform === "macos" ? "⌘⇧Esc" : "Ctrl+Shift+Esc";
+  const hotkey = { macos: "⌘⇧Esc", windows: "Ctrl+Alt+Esc" }[state.platform] ?? "Ctrl+Shift+Esc";
+  $("hotkey").textContent = hotkey;
   $("snippet").textContent = snippet(tab);
 
   const err = $("error");
-  err.hidden = !state.server_error;
-  err.textContent = state.server_error ? `Server not running: ${state.server_error}` : "";
+  const problems = [];
+  if (state.server_error) problems.push(`Server not running: ${state.server_error}`);
+  if (state.hotkey_error)
+    problems.push(`${hotkey} won't pause agent control (${state.hotkey_error}). Use the tray menu or the Pause button.`);
+  err.hidden = problems.length === 0;
+  err.textContent = problems.join(" ");
 
   const perms = state.permissions;
   $("permissions").hidden = !perms || (perms.accessibility && perms.screen_recording);

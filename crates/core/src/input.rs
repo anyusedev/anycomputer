@@ -8,7 +8,9 @@ use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
+#[cfg(not(windows))]
+use enigo::Coordinate;
+use enigo::{Axis, Button, Direction, Enigo, Key, Keyboard, Mouse, Settings};
 use tokio::sync::oneshot;
 
 use crate::Error;
@@ -135,7 +137,7 @@ impl Input {
                     thread::sleep(Duration::from_millis(12));
                     let x = from.0 + (to.0 - from.0) * i / STEPS;
                     let y = from.1 + (to.1 - from.1) * i / STEPS;
-                    e.move_mouse(x, y, Coordinate::Abs).map_err(input_err)?;
+                    move_pointer(e, x, y)?;
                 }
                 settle(e, to.0, to.1)
             })();
@@ -162,7 +164,7 @@ impl Input {
             // Type in chunks so long strings don't overrun the event queue.
             let chars: Vec<char> = text.chars().collect();
             for chunk in chars.chunks(50) {
-                e.text(&chunk.iter().collect::<String>()).map_err(input_err)?;
+                type_chunk(e, chunk)?;
                 thread::sleep(Duration::from_millis(10));
             }
             Ok(())
@@ -215,9 +217,63 @@ fn resolve(keys: &[Key]) -> Result<Vec<Key>, Error> {
     Ok(out)
 }
 
-#[cfg(not(target_os = "macos"))]
+/// On Windows, replace character keys with the keys that type them on the
+/// current layout; see `windows.rs`.
+#[cfg(windows)]
+fn resolve(keys: &[Key]) -> Result<Vec<Key>, Error> {
+    let mut out = Vec::with_capacity(keys.len() + 1);
+    for k in keys {
+        let expanded = match k {
+            Key::Unicode(c) => crate::windows::keys_for_char(*c)?,
+            other => vec![*other],
+        };
+        for key in expanded {
+            if !out.contains(&key) {
+                out.push(key);
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn resolve(keys: &[Key]) -> Result<Vec<Key>, Error> {
     Ok(keys.to_vec())
+}
+
+#[cfg(not(windows))]
+fn type_chunk(e: &mut Enigo, chunk: &[char]) -> Result<(), Error> {
+    e.text(&chunk.iter().collect::<String>()).map_err(input_err)
+}
+
+/// On Windows, enigo's `text` presses Return for "\n" and then types the
+/// character as well (same for tabs), so press those keys ourselves.
+#[cfg(windows)]
+fn type_chunk(e: &mut Enigo, chunk: &[char]) -> Result<(), Error> {
+    for part in chunk.split_inclusive(|c| matches!(c, '\r' | '\n' | '\t')) {
+        let (key, text) = match part.split_last() {
+            Some(('\n', text)) => (Some(Key::Return), text),
+            Some(('\t', text)) => (Some(Key::Tab), text),
+            // "\r\n" is one line break.
+            Some(('\r', text)) => (None, text),
+            _ => (None, part),
+        };
+        e.text(&text.iter().collect::<String>()).map_err(input_err)?;
+        if let Some(key) = key {
+            e.key(key, Direction::Click).map_err(input_err)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn move_pointer(e: &mut Enigo, x: i32, y: i32) -> Result<(), Error> {
+    e.move_mouse(x, y, Coordinate::Abs).map_err(input_err)
+}
+
+#[cfg(windows)]
+fn move_pointer(_: &mut Enigo, x: i32, y: i32) -> Result<(), Error> {
+    crate::windows::move_pointer(x, y)
 }
 
 /// Move the pointer and wait until the OS reports it there. On macOS the
@@ -225,7 +281,7 @@ fn resolve(keys: &[Key]) -> Result<Vec<Key>, Error> {
 /// *reported* position: without this, a click right after a move lands where
 /// the pointer used to be (and warps it back there).
 fn move_settled(e: &mut Enigo, x: i32, y: i32) -> Result<(), Error> {
-    e.move_mouse(x, y, Coordinate::Abs).map_err(input_err)?;
+    move_pointer(e, x, y)?;
     settle(e, x, y)
 }
 

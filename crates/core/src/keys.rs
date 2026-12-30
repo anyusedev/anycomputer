@@ -42,7 +42,7 @@ fn parse_key(name: &str, in_chord: bool) -> Result<Key, Error> {
         "ctrl" | "control" | "lctrl" | "controll" | "rctrl" | "controlr" => Key::Control,
         "shift" | "lshift" | "shiftl" | "rshift" | "shiftr" => Key::Shift,
         "alt" | "option" | "opt" | "altl" | "altr" | "lalt" | "ralt" => Key::Alt,
-        // Command on macOS, Super/Windows key on Linux.
+        // Command on macOS, the Windows key on Windows, Super on Linux.
         "cmd" | "command" | "super" | "superl" | "superr" | "meta" | "win" | "windows" => Key::Meta,
         "return" | "enter" | "kpenter" => Key::Return,
         "tab" => Key::Tab,
