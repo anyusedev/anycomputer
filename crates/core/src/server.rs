@@ -192,6 +192,8 @@ impl ComputerUseServer {
         controller: Arc<Controller>,
         guard: Option<Arc<dyn ActionGuard>>,
     ) -> Result<Self, Error> {
+        #[cfg(windows)]
+        crate::windows::become_dpi_aware();
         Ok(Self {
             inner: Arc::new(Inner {
                 screen: Screen::new(options.display, options.bounds),
@@ -203,6 +205,8 @@ impl ComputerUseServer {
     }
 
     fn guard_pointer(&self, point: (i32, i32)) -> Result<(), Error> {
+        #[cfg(windows)]
+        crate::windows::check_point(point)?;
         match &self.inner.guard {
             Some(g) => g.check_pointer(point).map_err(Error::Refused),
             None => Ok(()),
@@ -210,6 +214,8 @@ impl ComputerUseServer {
     }
 
     fn guard_keyboard(&self) -> Result<(), Error> {
+        #[cfg(windows)]
+        crate::windows::check_focus()?;
         match &self.inner.guard {
             Some(g) => g.check_keyboard().map_err(Error::Refused),
             None => Ok(()),
@@ -249,7 +255,14 @@ impl ComputerUseServer {
             ctl.record(tool, detail, Outcome::Blocked(e.to_string()));
             return Ok(CallToolResult::error(vec![ContentBlock::text(e.to_string())]));
         }
-        match f().await {
+        #[cfg(windows)]
+        let result = match crate::windows::check_desktop() {
+            Ok(()) => f().await,
+            Err(e) => Err(e),
+        };
+        #[cfg(not(windows))]
+        let result = f().await;
+        match result {
             Ok(result) => {
                 ctl.record(tool, detail, Outcome::Ok);
                 Ok(result)
@@ -440,7 +453,7 @@ impl ComputerUseServer {
     #[tool(
         name = "computer_key",
         description = "Press a key or chord, xdotool style: \"Return\", \"ctrl+s\", \"cmd+shift+t\". \
-        Space-separate several to press them in order. On macOS, cmd/super is Command; on Linux it is Super."
+        Space-separate several to press them in order. On macOS, cmd/super is Command; on Windows it is the Windows key; on Linux it is Super."
     )]
     async fn key(&self, Parameters(args): Parameters<KeyArgs>) -> ToolResult {
         self.act("computer_key", args.text.clone(), || async {

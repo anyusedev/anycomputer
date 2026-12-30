@@ -23,12 +23,16 @@ use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent, Wry};
-use tauri_plugin_global_shortcut::ShortcutState;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tokio_util::sync::CancellationToken;
 
 const PORT: u16 = 8765;
 /// Pauses agent control from anywhere. Command on macOS, Ctrl on Linux.
+#[cfg(not(windows))]
 const PAUSE_HOTKEY: &str = "CmdOrCtrl+Shift+Escape";
+/// Ctrl+Shift+Esc opens Task Manager on Windows.
+#[cfg(windows)]
+const PAUSE_HOTKEY: &str = "Ctrl+Alt+Escape";
 const RECENT_EVENTS: usize = 200;
 
 struct AppState {
@@ -36,6 +40,8 @@ struct AppState {
     token: String,
     /// Set if the server could not start (no input permission, port taken...).
     server_error: Arc<Mutex<Option<String>>>,
+    /// Set if the pause hotkey could not be registered (another app has it).
+    hotkey_error: Option<String>,
     recent: Arc<Mutex<VecDeque<Event>>>,
     cancel: CancellationToken,
 }
@@ -52,6 +58,7 @@ struct Snapshot {
     token: String,
     hotkey: &'static str,
     server_error: Option<String>,
+    hotkey_error: Option<String>,
     platform: &'static str,
     permissions: Option<serde_json::Value>,
     recent: Vec<Event>,
@@ -69,6 +76,7 @@ fn get_state(state: State<'_, AppState>) -> Snapshot {
         token: state.token.clone(),
         hotkey: PAUSE_HOTKEY,
         server_error: state.server_error.lock().unwrap().clone(),
+        hotkey_error: state.hotkey_error.clone(),
         platform: std::env::consts::OS,
         permissions,
         recent: state.recent.lock().unwrap().iter().cloned().collect(),
@@ -126,10 +134,11 @@ impl ActionGuard for OwnWindowGuard {
 }
 
 /// The window's bounds in global logical coordinates (points on macOS,
-/// pixels on X11): the union of its outer frame and its content area, since
+/// pixels on X11 and Windows): the union of its outer frame and its content area, since
 /// some setups (e.g. X11 without a window manager) report a 0x0 outer frame.
 fn window_rect(w: &tauri::WebviewWindow) -> Option<(i32, i32, i32, i32)> {
-    let scale = w.scale_factor().ok()?;
+    // Tauri reports physical pixels, which is what logical means on Windows.
+    let scale = if cfg!(windows) { 1.0 } else { w.scale_factor().ok()? };
     let mut rect: Option<(f64, f64, f64, f64)> = None;
     for (pos, size) in [(w.outer_position(), w.outer_size()), (w.inner_position(), w.inner_size())] {
         let (Ok(p), Ok(s)) = (pos, size) else { continue };
@@ -143,7 +152,6 @@ fn window_rect(w: &tauri::WebviewWindow) -> Option<(i32, i32, i32, i32)> {
         });
     }
     let (l, t, r, b) = rect?;
-    // Tauri reports physical pixels; convert to logical.
     Some(((l / scale).floor() as i32, (t / scale).floor() as i32, (r / scale).ceil() as i32, (b / scale).ceil() as i32))
 }
 
@@ -159,6 +167,8 @@ fn load_or_create_token(dir: &Path) -> anyhow::Result<String> {
     std::fs::create_dir_all(dir)?;
     let token = anycomputer::http::generate_token();
     std::fs::write(&path, &token)?;
+    // On Windows the app data directory is in the user's profile, which other
+    // (non-administrator) users can't read.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -225,26 +235,30 @@ fn main() {
     let hotkey_controller = controller.clone();
 
     tauri::Builder::default()
-        .plugin(
-            tauri_plugin_global_shortcut::Builder::new()
-                .with_shortcuts([PAUSE_HOTKEY])
-                .expect("valid hotkey")
-                .with_handler(move |_app, _shortcut, event| {
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![get_state, set_paused, request_screen_recording])
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            let token = load_or_create_token(&app.path().app_data_dir()?)?;
+            // If another app holds the hotkey, start anyway and say so.
+            let hotkey_error = handle
+                .global_shortcut()
+                .on_shortcut(PAUSE_HOTKEY, move |_app, _shortcut, event| {
                     // The hotkey only ever pauses; resuming is a deliberate click.
                     if event.state == ShortcutState::Pressed {
                         hotkey_controller.pause(PauseReason::User);
                     }
                 })
-                .build(),
-        )
-        .invoke_handler(tauri::generate_handler![get_state, set_paused, request_screen_recording])
-        .setup(move |app| {
-            let handle = app.handle().clone();
-            let token = load_or_create_token(&app.path().app_data_dir()?)?;
+                .err()
+                .map(|e| e.to_string());
+            if let Some(e) = &hotkey_error {
+                tracing::error!("could not register the pause hotkey {PAUSE_HOTKEY}: {e}");
+            }
             let state = AppState {
                 controller: controller.clone(),
                 token: token.clone(),
                 server_error: Arc::new(Mutex::new(None)),
+                hotkey_error,
                 recent: Arc::new(Mutex::new(VecDeque::with_capacity(RECENT_EVENTS))),
                 cancel: CancellationToken::new(),
             };

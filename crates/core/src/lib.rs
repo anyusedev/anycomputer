@@ -14,6 +14,8 @@ pub mod keys;
 pub mod macos;
 pub mod screen;
 pub mod server;
+#[cfg(windows)]
+pub mod windows;
 
 pub use controller::{Controller, Event, PauseReason};
 pub use screen::{DisplaySelector, ScreenshotBounds};

@@ -2,8 +2,8 @@
 
 A desktop app (Tauri) and headless server that expose **this computer** as a
 computer-use target over [MCP](https://modelcontextprotocol.io): agents can
-take screenshots and use the mouse and keyboard. Targets **macOS** and
-**Linux (X11)**.
+take screenshots and use the mouse and keyboard. Targets **macOS**,
+**Windows** and **Linux (X11)**.
 
 Any MCP client can drive it: Claude Code, Claude Desktop, Codex, Cursor, or
 your own agent.
@@ -53,8 +53,9 @@ downscaled screenshots → full resolution. Failures come back as tool errors
   on the first agent action. They hide after 20 idle seconds or when control
   is paused. Clicks pass through them, and they never take focus.
 - **Pause at any time**: tray menu, the window's Pause button, or the global
-  hotkey **⌘⇧Esc** (macOS) / **Ctrl+Shift+Esc** (Linux). The hotkey only
-  pauses; resuming is a deliberate click.
+  hotkey **⌘⇧Esc** (macOS) / **Ctrl+Alt+Esc** (Windows) /
+  **Ctrl+Shift+Esc** (Linux). The hotkey only pauses; resuming is a
+  deliberate click.
 - **Human takeover**: if the pointer moves between agent actions (you
   grabbed the mouse), control pauses until you resume.
 - **Agents can't operate the app itself**: clicks, drags and scrolls on its
@@ -64,7 +65,7 @@ downscaled screenshots → full resolution. Failures come back as tool errors
 - **Loopback + token**: HTTP listens on `127.0.0.1` only, requires
   `Authorization: Bearer <token>`, and validates the `Host` header (against
   DNS rebinding). The app stores its token in its data directory, readable
-  only by you (mode 0600).
+  only by you (mode 0600; on Windows, your user profile's permissions).
 - **Audit log**: every action, refusal and pause shows in the window and in
   the logs.
 
@@ -75,10 +76,11 @@ interface.
 ## Download a build
 
 Every push to `main` and every pull request runs the `presubmit` GitHub
-Actions workflow. Its run page has two artifacts:
+Actions workflow. Its run page has three artifacts:
 
 - `anycomputer-macos`: a universal (Apple Silicon + Intel) `.dmg`, the
   same app as a `.tar.gz`, and the CLI.
+- `anycomputer-windows`: an x64 installer (`-setup.exe`) and the CLI.
 - `anycomputer-linux`: `.deb`, AppImage, and the CLI.
 
 The macOS app is ad-hoc signed, not notarized, so macOS blocks the
@@ -94,11 +96,16 @@ Each new ad-hoc build counts as a new app to macOS, so after installing a
 newer build, remove the old entries in those two settings and grant them
 again.
 
+The Windows builds are not signed, so SmartScreen warns when you run the
+installer: choose **More info → Run anyway**.
+
 ## Build and run
 
 Prerequisites: Rust (stable, 1.90+).
 
 - **macOS**: Xcode Command Line Tools (`xcode-select --install`).
+- **Windows**: Visual Studio Build Tools with the "Desktop development with
+  C++" workload.
 - **Linux (Debian/Ubuntu)**:
   ```bash
   sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libgbm-dev libegl-dev
@@ -111,7 +118,8 @@ Desktop app (dev build):
 cargo run -p anycomputer-app
 ```
 
-Bundled app (`.app`/`.dmg` on macOS, `.deb`/AppImage on Linux):
+Bundled app (`.app`/`.dmg` on macOS, an installer on Windows,
+`.deb`/AppImage on Linux):
 
 ```bash
 cd app && npx @tauri-apps/cli@2 build
@@ -138,6 +146,21 @@ The app (or the terminal running the CLI) needs **Screen Recording** and
 shows which are missing. Grants are tied to the code signature, so sign
 release builds with a stable identity, or every rebuild has to be granted
 again.
+
+### Windows
+
+Needs Windows 10 version 2004 or later; no permissions to grant. Windows
+limits what any app can control:
+
+- **Apps running as administrator** ignore input from normal apps, and
+  Windows doesn't report it. anycomputer checks for this and returns an
+  error instead of claiming the click worked.
+- **The lock screen and administrator (UAC) prompts** can't be seen or
+  controlled. Actions fail with an error until you unlock or answer the
+  prompt.
+
+Agents share your pointer and keyboard, as on the other platforms: there is
+no background mode.
 
 ### Linux
 
@@ -218,13 +241,25 @@ far:
   indicator (shown on screen, absent from screenshots). Also the refusals
   without Screen Recording or Accessibility.
 
+- Windows, on the CI runner: the CLI over stdio, driving a text box (click
+  position, line breaks, non-ASCII text, chords, shifted keys), and the app
+  starting and answering over HTTP. Not yet tried by hand, on a scaled
+  display, or with several monitors.
+
+The Windows run is a test you can repeat on a desktop (it moves the pointer
+and types):
+
+```bash
+cargo test -p anycomputer-cli --test windows_desktop -- --ignored
+```
+
 On macOS, Screen Recording takes effect after the app restarts;
 Accessibility takes effect immediately.
 
 ## Roadmap
 
 - A tray icon that changes when paused.
-- Accessibility-tree tool (AX on macOS, AT-SPI on Linux) so agents can
+- Accessibility-tree tool (AX on macOS, UI Automation on Windows, AT-SPI on Linux) so agents can
   target elements by name instead of by pixel.
 - App allow/deny lists, and blanking sensitive windows (e.g. password
   managers) in screenshots.

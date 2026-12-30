@@ -119,6 +119,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "windows 0.62.2",
  "xcap",
 ]
 
@@ -148,10 +149,12 @@ dependencies = [
  "clap",
  "dispatch2",
  "rmcp",
+ "serde_json",
  "tokio",
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "windows 0.62.2",
 ]
 
 [[package]]

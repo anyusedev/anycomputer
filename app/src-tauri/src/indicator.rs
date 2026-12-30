@@ -7,7 +7,7 @@
 //! The frame is four thin opaque windows rather than one transparent
 //! full-screen window: transparency needs a compositor on Linux (without one
 //! the overlay would black out the screen) and private APIs on macOS. All
-//! the windows ignore the mouse, never take focus, and on macOS are
+//! the windows ignore the mouse, never take focus, and on macOS and Windows are
 //! excluded from screen capture where the OS allows it, so they don't get
 //! in the agent's way.
 
