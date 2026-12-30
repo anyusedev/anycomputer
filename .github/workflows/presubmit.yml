@@ -1,4 +1,4 @@
-name: ci
+name: presubmit
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: presubmit-${{ github.ref }}
   cancel-in-progress: true
 
 env:

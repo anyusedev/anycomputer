@@ -74,7 +74,7 @@ interface.
 
 ## Download a build
 
-Every push to `main` and every pull request runs the `ci` GitHub
+Every push to `main` and every pull request runs the `presubmit` GitHub
 Actions workflow. Its run page has two artifacts:
 
 - `anycomputer-macos`: a universal (Apple Silicon + Intel) `.dmg`, the
