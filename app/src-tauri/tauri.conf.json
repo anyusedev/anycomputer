@@ -42,7 +42,7 @@
       "icons/icon.png"
     ],
     "macOS": {
-      "minimumSystemVersion": "12.3",
+      "minimumSystemVersion": "15.0",
       "signingIdentity": "-"
     }
   }

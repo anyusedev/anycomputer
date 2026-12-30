@@ -1,7 +1,10 @@
 //! macOS privacy permissions (TCC). Capturing the screen needs Screen
-//! Recording; injecting input needs Accessibility. Both are granted per app
-//! in System Settings > Privacy & Security, and tied to the app's code
-//! signature, so a re-signed build must be granted again.
+//! Recording; injecting input needs Accessibility (which System Settings
+//! calls something else since macOS 27, see `control_pane`). Both are granted
+//! per app in System Settings > Privacy & Security, and tied to the app's
+//! code signature, so a re-signed build must be granted again.
+
+use std::ffi::{c_char, c_int};
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -14,14 +17,30 @@ unsafe extern "C" {
     fn CGRequestScreenCaptureAccess() -> bool;
 }
 
+unsafe extern "C" {
+    fn sysctlbyname(
+        name: *const c_char,
+        old: *mut c_void,
+        old_len: *mut usize,
+        new: *const c_void,
+        new_len: usize,
+    ) -> c_int;
+}
+
 #[derive(Debug, Clone, Copy, serde::Serialize)]
 pub struct Permissions {
     pub accessibility: bool,
+    /// What System Settings calls the Accessibility permission here.
+    pub control_pane: &'static str,
     pub screen_recording: bool,
 }
 
 pub fn check() -> Permissions {
-    Permissions { accessibility: accessibility_granted(), screen_recording: screen_recording_granted() }
+    Permissions {
+        accessibility: accessibility_granted(),
+        control_pane: control_pane(),
+        screen_recording: screen_recording_granted(),
+    }
 }
 
 pub fn accessibility_granted() -> bool {
@@ -32,6 +51,41 @@ pub fn accessibility_granted() -> bool {
 pub fn screen_recording_granted() -> bool {
     // SAFETY: argument-less query with no preconditions.
     unsafe { CGPreflightScreenCaptureAccess() }
+}
+
+/// The name of the list in System Settings > Privacy & Security where the
+/// user allows this app to control the Mac.
+pub fn control_pane() -> &'static str {
+    control_pane_on(os_version())
+}
+
+/// macOS 27.0 renamed "Accessibility", and 27.3 split it: the list still
+/// called "Accessibility" there is only for assistive apps, not for us.
+fn control_pane_on(version: (u32, u32)) -> &'static str {
+    match version {
+        (..=26, _) => "Accessibility",
+        (27, ..=2) => "Device Control and Data Access",
+        _ => "System & App Protection Override",
+    }
+}
+
+/// The macOS version as (major, minor), or (0, 0) if it can't be read.
+fn os_version() -> (u32, u32) {
+    let mut buf = [0u8; 32];
+    let mut len = buf.len();
+    // SAFETY: the name is NUL-terminated, and `len` is the size of `buf`.
+    let status = unsafe {
+        sysctlbyname(c"kern.osproductversion".as_ptr(), buf.as_mut_ptr().cast(), &mut len, std::ptr::null(), 0)
+    };
+    if status != 0 {
+        return (0, 0);
+    }
+    parse_version(std::str::from_utf8(&buf[..len]).unwrap_or_default().trim_end_matches('\0'))
+}
+
+fn parse_version(version: &str) -> (u32, u32) {
+    let mut parts = version.split('.').map(|p| p.parse().unwrap_or(0));
+    (parts.next().unwrap_or(0), parts.next().unwrap_or(0))
 }
 
 /// Error text for a missing permission, phrased for the model to relay.
@@ -162,5 +216,31 @@ pub fn keycode_for_char(c: char) -> Result<(u16, bool), Error> {
         Ok(Some(found)) => Ok(found),
         Ok(None) => Err(Error::Input(format!("no key types {c:?} on the current keyboard layout"))),
         Err(_) => Err(Error::Input("the main thread did not answer a keyboard-layout lookup".into())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_pane_follows_the_macos_version() {
+        for (version, pane) in [
+            ("15.7.4", "Accessibility"),
+            ("26.7", "Accessibility"),
+            ("27.0", "Device Control and Data Access"),
+            ("27.2.1", "Device Control and Data Access"),
+            ("27.3", "System & App Protection Override"),
+            ("28.0", "System & App Protection Override"),
+        ] {
+            assert_eq!(control_pane_on(parse_version(version)), pane, "macOS {version}");
+        }
+    }
+
+    #[test]
+    fn reads_the_real_macos_version() {
+        let out = std::process::Command::new("sw_vers").arg("-productVersion").output().unwrap();
+        let expected = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(os_version(), parse_version(expected.trim()));
     }
 }

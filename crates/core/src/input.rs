@@ -329,7 +329,8 @@ fn with_held(e: &mut Enigo, keys: &[Key], f: impl FnOnce(&mut Enigo) -> Result<(
 fn start_error(e: enigo::NewConError) -> Error {
     #[cfg(target_os = "macos")]
     if matches!(e, enigo::NewConError::NoPermission) {
-        return Error::Input(crate::macos::missing_permission("Accessibility", "Accessibility", "retry"));
+        let pane = crate::macos::control_pane();
+        return Error::Input(crate::macos::missing_permission(pane, pane, "retry"));
     }
     Error::Input(format!("cannot open input connection: {e}"))
 }
