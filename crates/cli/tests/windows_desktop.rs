@@ -148,7 +148,8 @@ fn drives_a_text_box() {
     server.call("computer_type", json!({"text": "One\ntwo\r\nthré\tE"}));
     expect_text(text_box, "One\r\ntwo\r\nthré\tE");
 
-    // Chords, shifted characters, and characters next to modifiers.
-    server.call("computer_key", json!({"text": "ctrl+a Delete A b shift+c plus"}));
+    // Chords, shifted characters, and characters next to modifiers. (Select
+    // with the arrow-pad keys: this kind of text box has no Ctrl+A.)
+    server.call("computer_key", json!({"text": "ctrl+Home ctrl+shift+End ctrl+x A b shift+c plus"}));
     expect_text(text_box, "AbC+");
 }
