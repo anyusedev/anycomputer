@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>anycomputer</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header>
+    <div>
+      <h1>anycomputer</h1>
+      <p class="sub">Lets AI agents see this screen and use the mouse and keyboard.</p>
+    </div>
+    <div class="control">
+      <span id="status" class="pill">…</span>
+      <button id="toggle" type="button">…</button>
+    </div>
+  </header>
+
+  <div id="error" class="banner error" hidden></div>
+
+  <section id="permissions" class="card" hidden>
+    <h2>macOS permissions</h2>
+    <p>Grant both in System Settings → Privacy &amp; Security, then quit and reopen this app.</p>
+    <ul>
+      <li><span id="perm-screen" class="dot"></span> Screen Recording <button id="req-screen" type="button" class="link">Request</button></li>
+      <li><span id="perm-ax" class="dot"></span> Accessibility (to control mouse and keyboard)</li>
+    </ul>
+  </section>
+
+  <section class="card">
+    <h2>Connect an agent</h2>
+    <dl class="kv">
+      <dt>URL</dt><dd><code id="url"></code></dd>
+      <dt>Token</dt>
+      <dd>
+        <code id="token">••••••••••••••••</code>
+        <button id="reveal" type="button" class="link">Show</button>
+        <button id="copy-token" type="button" class="link">Copy</button>
+      </dd>
+    </dl>
+    <div class="tabs" role="tablist">
+      <button type="button" role="tab" data-tab="claude" class="active">Claude Code</button>
+      <button type="button" role="tab" data-tab="codex">Codex</button>
+      <button type="button" role="tab" data-tab="json">Other (JSON)</button>
+    </div>
+    <pre id="snippet"></pre>
+    <button id="copy-snippet" type="button">Copy</button>
+    <p class="hint">Press <kbd id="hotkey"></kbd> anywhere to pause agent control. Moving the mouse while an agent works also pauses it.</p>
+  </section>
+
+  <section class="card">
+    <h2>Activity</h2>
+    <ol id="log" reversed></ol>
+    <p id="log-empty" class="hint">No actions yet.</p>
+  </section>
+
+  <script src="app.js"></script>
+</body>
+</html>

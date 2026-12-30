@@ -1,0 +1,326 @@
+//! Desktop shell around the computer-use MCP server.
+//!
+//! * Runs the MCP server over Streamable HTTP on 127.0.0.1, with a bearer
+//!   token stored (owner-only) in the app data directory.
+//! * Tray menu and a global hotkey to pause agent control at any time.
+//! * An on-screen frame and label while an agent is in control.
+//! * A window with connection details, permission status (macOS) and a live
+//!   log of every action an agent takes.
+//!
+//! Closing the window hides it; the server keeps running until Quit.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod indicator;
+
+use std::collections::VecDeque;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use anycomputer::{ActionGuard, ComputerUseServer, Controller, Event, PauseReason, ServerOptions};
+use serde::Serialize;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent, Wry};
+use tauri_plugin_global_shortcut::ShortcutState;
+use tokio_util::sync::CancellationToken;
+
+const PORT: u16 = 8765;
+/// Pauses agent control from anywhere. Command on macOS, Ctrl on Linux.
+const PAUSE_HOTKEY: &str = "CmdOrCtrl+Shift+Escape";
+const RECENT_EVENTS: usize = 200;
+
+struct AppState {
+    controller: Arc<Controller>,
+    token: String,
+    /// Set if the server could not start (no input permission, port taken...).
+    server_error: Arc<Mutex<Option<String>>>,
+    recent: Arc<Mutex<VecDeque<Event>>>,
+    cancel: CancellationToken,
+}
+
+struct TrayItems {
+    status: MenuItem<Wry>,
+    toggle: MenuItem<Wry>,
+}
+
+#[derive(Serialize)]
+struct Snapshot {
+    paused: bool,
+    url: String,
+    token: String,
+    hotkey: &'static str,
+    server_error: Option<String>,
+    platform: &'static str,
+    permissions: Option<serde_json::Value>,
+    recent: Vec<Event>,
+}
+
+#[tauri::command]
+fn get_state(state: State<'_, AppState>) -> Snapshot {
+    #[cfg(target_os = "macos")]
+    let permissions = serde_json::to_value(anycomputer::macos::check()).ok();
+    #[cfg(not(target_os = "macos"))]
+    let permissions = None;
+    Snapshot {
+        paused: state.controller.is_paused(),
+        url: format!("http://127.0.0.1:{PORT}/mcp"),
+        token: state.token.clone(),
+        hotkey: PAUSE_HOTKEY,
+        server_error: state.server_error.lock().unwrap().clone(),
+        platform: std::env::consts::OS,
+        permissions,
+        recent: state.recent.lock().unwrap().iter().cloned().collect(),
+    }
+}
+
+#[tauri::command]
+fn set_paused(paused: bool, state: State<'_, AppState>) {
+    if paused {
+        state.controller.pause(PauseReason::User);
+    } else {
+        state.controller.resume();
+    }
+}
+
+#[tauri::command]
+fn request_screen_recording() -> bool {
+    #[cfg(target_os = "macos")]
+    return anycomputer::macos::request_screen_recording();
+    #[cfg(not(target_os = "macos"))]
+    true
+}
+
+/// Keeps agents off this app's own window: otherwise an agent could click
+/// Resume, reveal the token, or type into the window.
+struct OwnWindowGuard {
+    app: AppHandle,
+}
+
+impl ActionGuard for OwnWindowGuard {
+    fn check_pointer(&self, (x, y): (i32, i32)) -> Result<(), String> {
+        let Some(w) = self.app.get_webview_window("main") else { return Ok(()) };
+        if !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false) {
+            return Ok(());
+        }
+        let Some((left, top, right, bottom)) = window_rect(&w) else {
+            // If we can't tell where the window is, refuse rather than guess.
+            return Err("can't locate the anycomputer window, so pointer actions are refused while it is open".into());
+        };
+        if (left..right).contains(&x) && (top..bottom).contains(&y) {
+            return Err("that point is on the anycomputer window, which agents may not operate".into());
+        }
+        Ok(())
+    }
+
+    fn check_keyboard(&self) -> Result<(), String> {
+        let focused = self.app.get_webview_window("main").and_then(|w| w.is_focused().ok()).unwrap_or(false);
+        if focused {
+            return Err(
+                "the anycomputer window has keyboard focus; click into the app you want to type into first".into()
+            );
+        }
+        Ok(())
+    }
+}
+
+/// The window's bounds in global logical coordinates (points on macOS,
+/// pixels on X11): the union of its outer frame and its content area, since
+/// some setups (e.g. X11 without a window manager) report a 0x0 outer frame.
+fn window_rect(w: &tauri::WebviewWindow) -> Option<(i32, i32, i32, i32)> {
+    let scale = w.scale_factor().ok()?;
+    let mut rect: Option<(f64, f64, f64, f64)> = None;
+    for (pos, size) in [(w.outer_position(), w.outer_size()), (w.inner_position(), w.inner_size())] {
+        let (Ok(p), Ok(s)) = (pos, size) else { continue };
+        if s.width == 0 || s.height == 0 {
+            continue;
+        }
+        let r = (p.x as f64, p.y as f64, p.x as f64 + s.width as f64, p.y as f64 + s.height as f64);
+        rect = Some(match rect {
+            None => r,
+            Some(o) => (o.0.min(r.0), o.1.min(r.1), o.2.max(r.2), o.3.max(r.3)),
+        });
+    }
+    let (l, t, r, b) = rect?;
+    // Tauri reports physical pixels; convert to logical.
+    Some(((l / scale).floor() as i32, (t / scale).floor() as i32, (r / scale).ceil() as i32, (b / scale).ceil() as i32))
+}
+
+/// Read the saved token, or create one readable only by this user.
+fn load_or_create_token(dir: &Path) -> anyhow::Result<String> {
+    let path = dir.join("token");
+    if let Ok(t) = std::fs::read_to_string(&path) {
+        let t = t.trim().to_string();
+        if t.len() >= 32 {
+            return Ok(t);
+        }
+    }
+    std::fs::create_dir_all(dir)?;
+    let token = anycomputer::http::generate_token();
+    std::fs::write(&path, &token)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(token)
+}
+
+fn update_tray(app: &AppHandle, paused: bool) {
+    if let Some(items) = app.try_state::<TrayItems>() {
+        let _ = items.status.set_text(if paused { "Agent control: PAUSED" } else { "Agent control: active" });
+        let _ = items.toggle.set_text(if paused { "Resume agent control" } else { "Pause agent control" });
+    }
+}
+
+fn show_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let status = MenuItem::with_id(app, "status", "Agent control: active", false, None::<&str>)?;
+    let toggle = MenuItem::with_id(app, "toggle", "Pause agent control", true, Some(PAUSE_HOTKEY))?;
+    let show = MenuItem::with_id(app, "show", "Open window", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(app, &[&status, &toggle, &sep, &show, &quit])?;
+    app.manage(TrayItems { status, toggle });
+
+    TrayIconBuilder::with_id("main")
+        .icon(app.default_window_icon().cloned().expect("bundle has an icon"))
+        .tooltip("anycomputer")
+        .menu(&menu)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "toggle" => {
+                let state = app.state::<AppState>();
+                if state.controller.is_paused() {
+                    state.controller.resume();
+                } else {
+                    state.controller.pause(PauseReason::User);
+                }
+            }
+            "show" => show_window(app),
+            "quit" => {
+                app.state::<AppState>().cancel.cancel();
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .build(app)?;
+    Ok(())
+}
+
+fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .init();
+
+    let options = ServerOptions::default();
+    let controller = Arc::new(Controller::new(options.takeover_detection));
+    let hotkey_controller = controller.clone();
+
+    tauri::Builder::default()
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_shortcuts([PAUSE_HOTKEY])
+                .expect("valid hotkey")
+                .with_handler(move |_app, _shortcut, event| {
+                    // The hotkey only ever pauses; resuming is a deliberate click.
+                    if event.state == ShortcutState::Pressed {
+                        hotkey_controller.pause(PauseReason::User);
+                    }
+                })
+                .build(),
+        )
+        .invoke_handler(tauri::generate_handler![get_state, set_paused, request_screen_recording])
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            let token = load_or_create_token(&app.path().app_data_dir()?)?;
+            let state = AppState {
+                controller: controller.clone(),
+                token: token.clone(),
+                server_error: Arc::new(Mutex::new(None)),
+                recent: Arc::new(Mutex::new(VecDeque::with_capacity(RECENT_EVENTS))),
+                cancel: CancellationToken::new(),
+            };
+
+            // Forward audit events to the window, the tray and the on-screen indicator.
+            let indicator = Arc::new(indicator::Indicator::new(&handle, controller.clone())?);
+            let ticker = indicator.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut every = tokio::time::interval(std::time::Duration::from_secs(1));
+                loop {
+                    every.tick().await;
+                    ticker.tick();
+                }
+            });
+            let mut events = controller.subscribe();
+            let recent = state.recent.clone();
+            let events_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                use tokio::sync::broadcast::error::RecvError;
+                loop {
+                    let event = match events.recv().await {
+                        Ok(e) => e,
+                        Err(RecvError::Lagged(_)) => continue,
+                        Err(RecvError::Closed) => break,
+                    };
+                    indicator.on_event(&event);
+                    match &event {
+                        Event::Paused { .. } => update_tray(&events_handle, true),
+                        Event::Resumed { .. } => update_tray(&events_handle, false),
+                        Event::Action { .. } => {}
+                    }
+                    {
+                        let mut r = recent.lock().unwrap();
+                        if r.len() == RECENT_EVENTS {
+                            r.pop_front();
+                        }
+                        r.push_back(event.clone());
+                    }
+                    let _ = events_handle.emit("activity", &event);
+                }
+            });
+
+            // Start the MCP server. If input or capture can't start (on
+            // macOS: permissions not granted yet), keep the app up and show why.
+            let guard: Arc<dyn ActionGuard> = Arc::new(OwnWindowGuard { app: handle.clone() });
+            match ComputerUseServer::with_guard(options.clone(), controller.clone(), Some(guard)) {
+                Ok(server) => {
+                    let error_slot = state.server_error.clone();
+                    let cancel = state.cancel.clone();
+                    let err_handle = handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, PORT));
+                        if let Err(e) = anycomputer::http::serve(addr, server, token, cancel).await {
+                            tracing::error!("MCP server stopped: {e:#}");
+                            *error_slot.lock().unwrap() = Some(format!("MCP server stopped: {e:#}"));
+                            let _ = err_handle.emit("server-error", ());
+                        }
+                    });
+                }
+                Err(e) => {
+                    tracing::error!("could not start: {e}");
+                    *state.server_error.lock().unwrap() = Some(e.to_string());
+                }
+            }
+
+            app.manage(state);
+            build_tray(&handle)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Closing the window hides it; the server keeps running in the tray.
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let _ = window.hide();
+                api.prevent_close();
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running the app");
+}

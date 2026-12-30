@@ -1,0 +1,140 @@
+// UI for the desktop app. Everything agent-supplied is rendered with
+// textContent, never innerHTML.
+
+const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+
+const $ = (id) => document.getElementById(id);
+const MAX_LOG = 200;
+let state = null;
+let tab = "claude";
+let tokenShown = false;
+
+// Snippets show a masked token unless revealed; Copy always copies the real one.
+function snippet(kind, reveal = tokenShown) {
+  const url = state.url;
+  const token = reveal ? state.token : "<token>";
+  switch (kind) {
+    case "claude":
+      return `claude mcp add --transport http computer ${url} \\\n  --header "Authorization: Bearer ${token}"`;
+    case "codex":
+      return (
+        `# ~/.codex/config.toml\n[mcp_servers.computer]\nurl = "${url}"\n` +
+        `bearer_token_env_var = "ANYCOMPUTER_TOKEN"\n\n` +
+        `# then, in the shell that runs codex:\nexport ANYCOMPUTER_TOKEN=${token}`
+      );
+    default:
+      return JSON.stringify(
+        { mcpServers: { computer: { type: "http", url, headers: { Authorization: `Bearer ${token}` } } } },
+        null,
+        2,
+      );
+  }
+}
+
+function renderStatus() {
+  const paused = state.paused;
+  $("status").textContent = paused ? "Paused" : "Active";
+  $("status").classList.toggle("paused", paused);
+  $("toggle").textContent = paused ? "Resume" : "Pause";
+}
+
+function render() {
+  renderStatus();
+  $("url").textContent = state.url;
+  $("token").textContent = tokenShown ? state.token : "••••••••••••••••";
+  $("reveal").textContent = tokenShown ? "Hide" : "Show";
+  $("hotkey").textContent = state.platform === "macos" ? "⌘⇧Esc" : "Ctrl+Shift+Esc";
+  $("snippet").textContent = snippet(tab);
+
+  const err = $("error");
+  err.hidden = !state.server_error;
+  err.textContent = state.server_error ? `Server not running: ${state.server_error}` : "";
+
+  const perms = state.permissions;
+  $("permissions").hidden = !perms || (perms.accessibility && perms.screen_recording);
+  if (perms) {
+    $("perm-screen").classList.toggle("ok", perms.screen_recording);
+    $("perm-ax").classList.toggle("ok", perms.accessibility);
+  }
+}
+
+function time(ms) {
+  return new Date(ms).toLocaleTimeString([], { hour12: false });
+}
+
+function cell(cls, text) {
+  const span = document.createElement("span");
+  span.className = cls;
+  span.textContent = text;
+  return span;
+}
+
+function addEvent(ev) {
+  const li = document.createElement("li");
+  if (ev.kind === "action") {
+    const outcome = typeof ev.outcome === "string" ? ev.outcome : Object.keys(ev.outcome)[0];
+    li.className = outcome;
+    li.append(cell("time", time(ev.at_ms)), cell("tool", ev.tool));
+    let detail = ev.detail;
+    if (outcome !== "ok") detail = `${detail ? detail + " — " : ""}${Object.values(ev.outcome)[0]}`;
+    li.append(cell("detail", detail));
+  } else {
+    li.className = `notice ${ev.kind}`;
+    const text =
+      ev.kind === "paused"
+        ? ev.reason === "takeover"
+          ? "Paused: you moved the mouse"
+          : "Paused"
+        : "Resumed";
+    li.append(cell("time", time(ev.at_ms)), cell("detail", text));
+  }
+  const log = $("log");
+  log.prepend(li);
+  while (log.children.length > MAX_LOG) log.lastElementChild.remove();
+  $("log-empty").hidden = true;
+}
+
+async function refresh() {
+  state = await invoke("get_state");
+  render();
+}
+
+async function copy(text, button) {
+  await navigator.clipboard.writeText(text);
+  const old = button.textContent;
+  button.textContent = "Copied";
+  setTimeout(() => (button.textContent = old), 1200);
+}
+
+$("toggle").addEventListener("click", async () => {
+  await invoke("set_paused", { paused: !state.paused });
+});
+$("reveal").addEventListener("click", () => {
+  tokenShown = !tokenShown;
+  render();
+});
+$("copy-token").addEventListener("click", (e) => copy(state.token, e.target));
+$("copy-snippet").addEventListener("click", (e) => copy(snippet(tab, true), e.target));
+$("req-screen").addEventListener("click", async () => {
+  await invoke("request_screen_recording");
+  await refresh();
+});
+document.querySelectorAll(".tabs button").forEach((b) =>
+  b.addEventListener("click", () => {
+    tab = b.dataset.tab;
+    document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("active", x === b));
+    render();
+  }),
+);
+
+listen("activity", ({ payload }) => {
+  if (payload.kind === "paused") state.paused = true;
+  if (payload.kind === "resumed") state.paused = false;
+  renderStatus();
+  addEvent(payload);
+});
+listen("server-error", refresh);
+window.addEventListener("focus", refresh);
+
+refresh().then(() => state.recent.forEach(addEvent));
