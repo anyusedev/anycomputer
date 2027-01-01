@@ -40,8 +40,10 @@ tauri signer generate --ci -p test -w "$work/key" >/dev/null 2>&1
 ANYCOMPUTER_UPDATE_KEY=$(cat "$work/key.pub")
 ANYCOMPUTER_UPDATE_URL=http://127.0.0.1:$port/latest.json
 export ANYCOMPUTER_UPDATE_KEY ANYCOMPUTER_UPDATE_URL ANYCOMPUTER_UPDATE_TEST=1
-config=$(jq -n --arg url "$ANYCOMPUTER_UPDATE_URL" --arg key "$ANYCOMPUTER_UPDATE_KEY" \
-  '{plugins: {updater: {pubkey: $key, endpoints: [$url], dangerousInsecureTransportProtocol: true}}}')
+# In a file, as npx on Windows cuts arguments off at a line break.
+config=$work/config.json
+jq -n --arg url "$ANYCOMPUTER_UPDATE_URL" --arg key "$ANYCOMPUTER_UPDATE_KEY" \
+  '{plugins: {updater: {pubkey: $key, endpoints: [$url], dangerousInsecureTransportProtocol: true}}}' > "$config"
 
 build() { # <version> <folder for the packages>
   sed "s/^version = \".*\"$/version = \"$1\"/" "$work/Cargo.toml" > Cargo.toml
