@@ -190,6 +190,7 @@ dependencies = [
  "async-trait",
  "prost",
  "prost-build",
+ "prost-types",
  "protox",
 ]
 

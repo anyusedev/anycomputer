@@ -7,7 +7,8 @@
 // - Tell the computer whether a message was held up on the way, so that nobody
 //   in between can delay a click until something else is on the screen.
 // - Settle the version. Each end says which ones it speaks, and they use the
-//   newest that both do, or don't connect. This package is "anycomputer/1".
+//   newest that both do, or don't connect. Nobody in between can change that.
+//   This package is "anycomputer/1".
 //
 // How it does that, and which end opens it, makes no difference here. It stays
 // the same channel when it changes its encryption keys.

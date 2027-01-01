@@ -24,10 +24,10 @@ package anycomputer.v1;
 service ComputerService {
   // Do one thing, and answer when it is done. The computer does one action at
   // a time, in the order they arrive. An action can't be called off once it is
-  // sent.
+  // sent. Only GetInfo is different, as it does nothing to the computer.
   //
   // The computer itself decides whether to allow an action, whoever asks: it
-  // refuses everything while its user has paused control, for example. Nothing
+  // refuses them all while its user has paused control, for example. Nothing
   // in this protocol resumes control, changes what is allowed, or updates the
   // computer's software.
   rpc Perform(PerformRequest) returns (PerformResponse);
@@ -193,9 +193,10 @@ message HoldKeys {
 // Ask where the pointer is. Returns a CursorPosition.
 message GetCursorPosition {}
 
-// Ask what the computer can do, so as not to offer an agent what would only be
-// refused. Returns an Info. The computer answers this even while control is
-// paused, and it doesn't count as an agent using the computer.
+// Ask which actions the computer knows, so as not to offer an agent any that it
+// is too old for. Returns an Info. The computer may answer this before actions
+// that arrived earlier, and answers it even while control is paused. It doesn't
+// count as an agent using the computer.
 message GetInfo {}
 
 // The action was carried out.
@@ -222,7 +223,8 @@ message Info {
   // people: to know what the computer can do, look at the actions.
   string app_version = 1;
   // The actions it knows, by their field names in PerformRequest, such as
-  // "left_drag".
+  // "left_drag". The same for every caller: an action in here can still be
+  // refused with CODE_REFUSED.
   repeated string actions = 2;
 }
 
