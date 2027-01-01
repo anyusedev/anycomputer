@@ -25,6 +25,7 @@ pub fn name(action: &Action) -> &'static str {
         Action::PressKeys(_) => "key",
         Action::HoldKeys(_) => "hold_key",
         Action::GetCursorPosition(_) => "cursor_position",
+        Action::GetInfo(_) => "info",
     }
 }
 
@@ -32,7 +33,7 @@ pub fn name(action: &Action) -> &'static str {
 /// may be private.
 pub fn detail(action: &Action) -> String {
     match action {
-        Action::Screenshot(_) | Action::GetCursorPosition(_) => String::new(),
+        Action::Screenshot(_) | Action::GetCursorPosition(_) | Action::GetInfo(_) => String::new(),
         Action::Zoom(zoom) => match zoom.region {
             Some(Region { left, top, right, bottom }) => format!("{:?}", [left, top, right, bottom]),
             None => String::new(),

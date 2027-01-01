@@ -28,7 +28,8 @@ service ComputerService {
   //
   // The computer itself decides whether to allow an action, whoever asks: it
   // refuses everything while its user has paused control, for example. Nothing
-  // in this protocol resumes control or changes what is allowed.
+  // in this protocol resumes control, changes what is allowed, or updates the
+  // computer's software.
   rpc Perform(PerformRequest) returns (PerformResponse);
 }
 
@@ -62,6 +63,7 @@ message PerformRequest {
     PressKeys press_keys = 10;
     HoldKeys hold_keys = 11;
     GetCursorPosition get_cursor_position = 12;
+    GetInfo get_info = 13;
   }
 }
 
@@ -72,6 +74,7 @@ message PerformResponse {
     Image image = 2;
     CursorPosition cursor_position = 3;
     Error error = 4;
+    Info info = 5;
   }
 }
 
@@ -190,6 +193,11 @@ message HoldKeys {
 // Ask where the pointer is. Returns a CursorPosition.
 message GetCursorPosition {}
 
+// Ask what the computer can do, so as not to offer an agent what would only be
+// refused. Returns an Info. The computer answers this even while control is
+// paused, and it doesn't count as an agent using the computer.
+message GetInfo {}
+
 // The action was carried out.
 message Done {}
 
@@ -207,6 +215,15 @@ message Image {
 message CursorPosition {
   // Missing if the pointer is on a display that agents can't control.
   Point point = 1;
+}
+
+message Info {
+  // The version of anycomputer on the computer, such as "0.1.0". To show to
+  // people: to know what the computer can do, look at the actions.
+  string app_version = 1;
+  // The actions it knows, by their field names in PerformRequest, such as
+  // "left_drag".
+  repeated string actions = 2;
 }
 
 // Why an action failed.

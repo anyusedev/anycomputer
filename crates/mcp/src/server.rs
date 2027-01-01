@@ -153,6 +153,8 @@ impl ComputerUseServer {
                 Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
             }
             Some(Outcome::Error(e)) => failed(e.message),
+            // No tool asks for it.
+            Some(Outcome::Info(_)) => failed("the computer gave an answer that doesn't fit the action"),
             None => failed("the computer gave an answer that this server doesn't know; the server may need an update"),
         }
     }

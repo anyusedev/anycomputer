@@ -19,6 +19,9 @@ use v1::perform_request::Action;
 use v1::perform_response::Result as Outcome;
 use v1::{Image, PerformRequest, PerformResponse, TypeText};
 
+/// The names of all actions in this version of the protocol.
+pub const ACTIONS: &[&str] = include!(concat!(env!("OUT_DIR"), "/actions.rs"));
+
 /// A computer that an agent can see and control.
 #[async_trait::async_trait]
 pub trait Computer: Send + Sync {

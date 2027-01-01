@@ -3,13 +3,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anycomputer_protocol::Computer;
 use anycomputer_protocol::v1::perform_request::Action;
 use anycomputer_protocol::v1::perform_response::Result as Outcome;
 use anycomputer_protocol::v1::{
-    Button, CursorPosition, Done, HoldKeys, LeftDrag, LeftMouseDown, LeftMouseUp, MouseMove, PerformRequest,
+    Button, CursorPosition, Done, HoldKeys, Info, LeftDrag, LeftMouseDown, LeftMouseUp, MouseMove, PerformRequest,
     PerformResponse, Point, PressKeys, Region, ScrollDirection, TypeText, Zoom,
 };
+use anycomputer_protocol::{ACTIONS, Computer};
 use enigo::{Axis, Direction, Key};
 use tokio::sync::Mutex;
 
@@ -126,6 +126,7 @@ impl LocalComputer {
                 let Region { left, top, right, bottom } = region.ok_or_else(|| missing("region"))?;
                 return Ok(Outcome::Image(self.screen.zoom([left, top, right, bottom])?));
             }
+            Action::GetInfo(_) => return Ok(info()),
             Action::GetCursorPosition(_) => {
                 let (x, y) = self.input.location().await?;
                 let point = self.screen.map()?.locate(x, y).map(|(x, y)| Point { x, y });
@@ -206,12 +207,21 @@ impl LocalComputer {
 #[async_trait::async_trait]
 impl Computer for LocalComputer {
     async fn perform(&self, request: PerformRequest) -> PerformResponse {
+        // Not something that an agent does, so it isn't checked or recorded.
+        if let Some(Action::GetInfo(_)) = request.action {
+            return info().into();
+        }
         let _turn = self.turn.lock().await;
         match self.perform_audited(request.action).await {
             Ok(outcome) => outcome.into(),
             Err(e) => Outcome::Error(e.into()).into(),
         }
     }
+}
+
+fn info() -> Outcome {
+    let actions = ACTIONS.iter().map(|name| name.to_string()).collect();
+    Outcome::Info(Info { app_version: env!("CARGO_PKG_VERSION").into(), actions })
 }
 
 fn missing(what: &str) -> Error {
@@ -265,7 +275,7 @@ fn check(action: Option<Action>) -> Result<Action, Error> {
 
 #[cfg(test)]
 mod tests {
-    use anycomputer_protocol::v1::{Click, Scroll};
+    use anycomputer_protocol::v1::{Click, GetInfo, Scroll};
 
     use super::*;
 
@@ -280,6 +290,22 @@ mod tests {
         for bad in [click(0), click(4), scroll(0), scroll(51), hold(-1.0), hold(f64::NAN)] {
             assert!(matches!(check(Some(bad.clone())), Err(Error::InvalidArgument(_))), "{bad:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn says_what_it_can_do_even_while_paused() {
+        let controller = Arc::new(Controller::new(true));
+        controller.pause(controller::PauseReason::User);
+        let mut events = controller.subscribe();
+        let computer =
+            LocalComputer::new(DisplaySelector::Primary, ScreenshotBounds::default(), controller.clone(), None);
+        let response = computer.perform(Action::GetInfo(GetInfo {}).into()).await;
+        let Some(Outcome::Info(info)) = response.result else { panic!("{response:?}") };
+        assert!(
+            ["screenshot", "left_drag", "get_info"].iter().all(|a| info.actions.iter().any(|b| a == b)),
+            "{info:?}"
+        );
+        assert!(events.try_recv().is_err(), "it isn't in the audit log");
     }
 
     /// Values that a newer caller may send. They must not become something else.
