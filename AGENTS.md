@@ -14,6 +14,11 @@ unless the user says otherwise for that one.
   - there are no merge conflicts, unresolved review comments or requested
     changes.
 
-`main` has no required checks, so GitHub doesn't enforce the first condition:
-check the jobs yourself before merging, and don't rely on GitHub's own
-auto-merge to wait for them.
+The `presubmit` jobs are required checks on `main`, and a branch must be up to
+date with `main` to merge, so GitHub's own auto-merge (squash) waits for them.
+Two gaps to cover yourself:
+
+- A job you add or rename in `presubmit.yml` isn't required until the branch
+  protection for `main` lists its new name. Check that job before merging, and
+  ask the user to update the list. A renamed job blocks every merge until then.
+- Admins can bypass the checks. Never use that to merge past one.
