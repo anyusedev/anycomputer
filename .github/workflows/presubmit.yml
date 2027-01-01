@@ -37,10 +37,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
+          components: clippy
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Build app (universal)
         working-directory: app
         run: npx -y @tauri-apps/cli@2 build --target universal-apple-darwin
@@ -52,6 +54,15 @@ jobs:
           lipo -create -output dist/anycomputer \
             target/aarch64-apple-darwin/release/anycomputer \
             target/x86_64-apple-darwin/release/anycomputer
+      - name: Check the oldest macOS the builds run on
+        run: |
+          APP=target/universal-apple-darwin/release/bundle/macos/anycomputer.app/Contents
+          test "$(plutil -extract LSMinimumSystemVersion raw $APP/Info.plist)" = 15.0
+          for bin in $APP/MacOS/* dist/anycomputer; do
+            for arch in arm64 x86_64; do
+              vtool -arch $arch -show-build "$bin" | tee /dev/stderr | grep -q 'minos 15.0$'
+            done
+          done
       - name: Package
         run: |
           B=target/universal-apple-darwin/release/bundle
@@ -65,6 +76,45 @@ jobs:
         with:
           name: anycomputer-macos
           path: dist/*
+
+  # The tests, and the app built above, on every macOS version we support.
+  macos-versions:
+    needs: macos
+    strategy:
+      fail-fast: false
+      matrix:
+        # GitHub has no `macos-27` label: `xcode-27` is its macOS 27 image.
+        os: [macos-15, macos-15-intel, macos-26, xcode-27]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - run: sw_vers
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+      - uses: actions/download-artifact@v4
+        with:
+          name: anycomputer-macos
+          path: dist
+      - name: Check that the app and the CLI start
+        run: |
+          tar -xzf dist/anycomputer-cli-macos.tar.gz
+          ./anycomputer --help
+          tar -xzf dist/anycomputer-macos-app.tar.gz
+          anycomputer.app/Contents/MacOS/anycomputer-app > app.log 2>&1 &
+          trap 'kill $!; cat app.log' EXIT
+          token_file="$HOME/Library/Application Support/dev.anyuse.anycomputer/token"
+          for _ in $(seq 30); do
+            [ -s "$token_file" ] && curl -s -o /dev/null http://127.0.0.1:8765/mcp && break
+            sleep 1
+          done
+          curl -sS --fail --max-time 10 http://127.0.0.1:8765/mcp \
+            -H "Authorization: Bearer $(cat "$token_file")" \
+            -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
+            -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' \
+            | grep anycomputer
+          # E.g. "could not register the pause hotkey".
+          if grep "could not" app.log; then exit 1; fi
 
   linux:
     runs-on: ubuntu-24.04

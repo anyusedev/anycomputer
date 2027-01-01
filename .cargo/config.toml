@@ -1,0 +1,4 @@
+# The oldest macOS we support. Keep in sync with `minimumSystemVersion` in
+# app/src-tauri/tauri.conf.json.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "15.0"

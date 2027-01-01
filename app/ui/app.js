@@ -61,6 +61,7 @@ function render() {
   if (perms) {
     $("perm-screen").classList.toggle("ok", perms.screen_recording);
     $("perm-ax").classList.toggle("ok", perms.accessibility);
+    $("perm-ax-name").textContent = perms.control_pane;
   }
 }
 

@@ -91,7 +91,7 @@ app to Applications, clear the quarantine flag:
 xattr -dr com.apple.quarantine "/Applications/anycomputer.app"
 ```
 
-Then open it and grant Screen Recording and Accessibility (see below).
+Then open it and grant the [two permissions](#macos-permissions) it needs.
 Each new ad-hoc build counts as a new app to macOS, so after installing a
 newer build, remove the old entries in those two settings and grant them
 again.
@@ -141,11 +141,27 @@ cargo run -p anycomputer-cli --release -- http --port 8765
 
 ### macOS permissions
 
-The app (or the terminal running the CLI) needs **Screen Recording** and
-**Accessibility** in System Settings → Privacy & Security. The app's window
-shows which are missing. Grants are tied to the code signature, so sign
-release builds with a stable identity, or every rebuild has to be granted
-again.
+Needs macOS 15 or later, on Apple Silicon or Intel.
+
+The app (or the terminal running the CLI) needs two permissions in System
+Settings → Privacy & Security. The app's window shows which are missing:
+
+- **Screen & System Audio Recording**, to take screenshots.
+- Permission to control the Mac, to use the mouse and keyboard. Its name
+  depends on the macOS version:
+
+  | macOS | Name |
+  |---|---|
+  | 15 and 26 | **Accessibility** |
+  | 27.0 to 27.2 | **Device Control and Data Access** |
+  | 27.3 and later | **System & App Protection Override** |
+
+  From 27.3 on, "Accessibility" is a separate list for assistive apps only.
+  You can also limit the permission to certain apps there; anycomputer hasn't
+  been tested with such a limit.
+
+Grants are tied to the code signature, so sign release builds with a stable
+identity, or every rebuild has to be granted again.
 
 ### Windows
 
@@ -239,8 +255,10 @@ far:
   (click, type, key chords such as `cmd+s`, shifted keys), zoom, pointer
   read-back, refusals on the app's own window, the pause hotkey, and the
   indicator (shown on screen, absent from screenshots). Also the refusals
-  without Screen Recording or Accessibility.
-
+  without the two permissions.
+- macOS 15 (Apple Silicon and Intel), 26 and 27, on the CI runners: the unit
+  tests, and the app starting and answering over HTTP. Mouse, keyboard and
+  screenshots aren't tested there.
 - Windows, on the CI runner: the CLI over stdio, driving a text box (click
   position, line breaks, non-ASCII text, chords, shifted keys), and the app
   starting and answering over HTTP. Not yet tried by hand, on a scaled
@@ -253,8 +271,8 @@ and types):
 cargo test -p anycomputer-cli --test windows_desktop -- --ignored
 ```
 
-On macOS, Screen Recording takes effect after the app restarts;
-Accessibility takes effect immediately.
+On macOS, the screen recording permission takes effect after the app
+restarts; the one to control the Mac takes effect immediately.
 
 ## Roadmap
 
