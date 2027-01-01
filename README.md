@@ -340,27 +340,30 @@ restarts; the one to control the Mac takes effect immediately.
 
 1. Raise `version` in `Cargo.toml` and merge that.
 2. Run the [release workflow](https://github.com/anyusedev/anycomputer/actions/workflows/release.yml)
-   on `main`. It builds, signs and notarizes everything, and drafts a release.
-3. Try the draft's files, then publish it. Installed copies update to it from
+   on `main`. It builds everything, but signs nothing: the signing keys are not
+   on GitHub.
+3. On the Mac with the keys, check out the commit that it built and run
+   `scripts/release.sh <id of the workflow run>`. It has Xcode sign and notarize
+   the Mac app and CLI, signs all packages with the update key, checks them, and
+   drafts a release. With `--rehearse`, it leaves out the draft.
+4. Try the draft's files, then publish it. Installed copies update to it from
    then on.
 
 Don't mark a release as a pre-release: installed copies don't see those.
 
-The workflow needs this once, in the repository's settings:
+The Mac needs:
 
-| Where | Name | What |
-|---|---|---|
-| Actions variable | `UPDATE_PUBLIC_KEY` | The `.pub` file of `npx @tauri-apps/cli signer generate -w update.key` |
-| Environment `release` | `UPDATE_PRIVATE_KEY`, `UPDATE_PRIVATE_KEY_PASSWORD` | The `update.key` file and its password |
-| Environment `apple-signing` | `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD` | A Developer ID Application certificate with its private key, as base64 of a `.p12` file |
-| Environment `apple-signing` | `APPLE_API_KEY`, `APPLE_API_ISSUER`, `APPLE_API_KEY_P8` | An App Store Connect API key for notarization: its ID, its issuer, and the `.p8` file |
-
-Limit both environments to the `main` branch and have them require a review, so
-that nothing is signed without a person's approval.
+- Xcode, signed in to the Apple Developer account as its account holder. Xcode
+  creates the Developer ID certificate the first time, and Apple keeps it.
+- The update key in `~/.anycomputer-release/anycomputer-update.key`, and its
+  password in the login keychain under `anycomputer-update-key`. Its public half
+  is `scripts/update-key.pub`, which goes into every build.
+- `gh`, signed in to an account that can write to this repository, `jq`,
+  `minisign` and Node.js.
 
 **Keep a copy of the update key and its password somewhere safe.** Without them,
-installed copies can't be updated any more. If the certificate ever moves to
-another Apple team, every Mac has to grant the permissions again.
+installed copies can't be updated any more. If another Apple team ever signs the
+app, every Mac has to grant the permissions again.
 
 ## Roadmap
 
