@@ -1,0 +1,31 @@
+# anycomputer
+
+> An open-source (AGPL-3.0) desktop app and headless server that let AI agents use this computer over MCP: they can take screenshots and use the mouse and keyboard. Runs on macOS, Windows and Linux (X11), and works with any MCP client, such as Claude Code, Claude Desktop, Codex or Cursor.
+
+To connect an agent, pick one:
+
+- **Desktop app**: serves MCP over HTTP at `http://127.0.0.1:8765/mcp` and needs the token shown in its window, sent as `Authorization: Bearer <token>`. Only the app has the on-screen indicator, the pause button and hotkey, and the activity log.
+- **Headless server**: the MCP client starts `anycomputer stdio` itself, or connects to `anycomputer http`, which prints a token.
+
+When using the tools:
+
+- Take a `computer_screenshot` first. All coordinates are pixels in the latest screenshot.
+- Control pauses when the person moves the pointer or pauses it. Every action is then refused, so stop and ask them instead of retrying. They resume in the app; the headless server has no resume, so it has to be restarted.
+- The server listens on loopback only. Never bind it to a public interface.
+
+## Docs
+
+- [README](https://raw.githubusercontent.com/anyusedev/anycomputer/main/README.md): install, macOS permissions, client setup, every tool and its input, safety model, platform limits, testing and roadmap
+
+## Source
+
+- [MCP tools](https://raw.githubusercontent.com/anyusedev/anycomputer/main/crates/mcp/src/server.rs): tool names, descriptions and input schemas
+- [HTTP transport](https://raw.githubusercontent.com/anyusedev/anycomputer/main/crates/mcp/src/http.rs): token and `Host` header checks
+- [Command line](https://raw.githubusercontent.com/anyusedev/anycomputer/main/crates/cli/src/main.rs): the `anycomputer` commands and flags
+- [`Computer` trait](https://raw.githubusercontent.com/anyusedev/anycomputer/main/crates/platform/src/computer.rs): the actions and results that pass between the MCP and platform layers
+- [Controller](https://raw.githubusercontent.com/anyusedev/anycomputer/main/crates/platform/src/controller.rs): pausing, human takeover and audit events
+
+## Contributing
+
+- [AGENTS.md](https://raw.githubusercontent.com/anyusedev/anycomputer/main/AGENTS.md): pull request rules for coding agents
+- [CI workflow](https://raw.githubusercontent.com/anyusedev/anycomputer/main/.github/workflows/presubmit.yml): the checks a change must pass, and the downloadable builds
