@@ -155,6 +155,7 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
+ "getrandom 0.4.3",
  "prost",
  "rmcp",
  "schemars 1.2.3",
