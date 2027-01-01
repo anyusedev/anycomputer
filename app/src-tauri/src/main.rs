@@ -22,7 +22,7 @@ use anycomputer::{ActionGuard, ComputerUseServer, Controller, Event, PauseReason
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent, Wry};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent, Wry};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tokio_util::sync::CancellationToken;
 
@@ -306,6 +306,7 @@ fn main() {
             let guard: Arc<dyn ActionGuard> = Arc::new(OwnWindowGuard { app: handle.clone() });
             match ComputerUseServer::with_guard(options.clone(), controller.clone(), Some(guard)) {
                 Ok(server) => {
+                    app.manage(server.clone());
                     let error_slot = state.server_error.clone();
                     let cancel = state.cancel.clone();
                     let err_handle = handle.clone();
@@ -335,6 +336,11 @@ fn main() {
                 api.prevent_close();
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running the app");
+        .build(tauri::generate_context!())
+        .expect("error while starting the app")
+        .run(|app, event| {
+            if let (RunEvent::Exit, Some(server)) = (event, app.try_state::<ComputerUseServer>()) {
+                server.close();
+            }
+        });
 }

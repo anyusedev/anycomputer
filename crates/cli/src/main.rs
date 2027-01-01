@@ -71,7 +71,27 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn run(cli: Cli) -> anyhow::Result<()> {
-    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(serve(cli))
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let result = runtime.block_on(serve(cli));
+    // Don't wait for a pending read of stdin, which can't be cancelled.
+    runtime.shutdown_background();
+    result
+}
+
+/// Wait to be told to stop: Ctrl+C, or SIGTERM from the client or the system.
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = terminate.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 async fn serve(cli: Cli) -> anyhow::Result<()> {
@@ -82,11 +102,19 @@ async fn serve(cli: Cli) -> anyhow::Result<()> {
     };
     let controller = Arc::new(Controller::new(options.takeover_detection));
     let server = ComputerUseServer::new(options, controller)?;
+    let result = serve_over(cli.transport.unwrap_or(Transport::Stdio), server.clone()).await;
+    server.close();
+    result
+}
 
-    match cli.transport.unwrap_or(Transport::Stdio) {
+async fn serve_over(transport: Transport, server: ComputerUseServer) -> anyhow::Result<()> {
+    match transport {
         Transport::Stdio => {
             let running = server.serve(rmcp::transport::stdio()).await?;
-            running.waiting().await?;
+            tokio::select! {
+                stopped = running.waiting() => { stopped?; }
+                _ = stop_signal() => {}
+            }
         }
         Transport::Http { port, token } => {
             let token = token.unwrap_or_else(|| {
@@ -95,10 +123,10 @@ async fn serve(cli: Cli) -> anyhow::Result<()> {
                 t
             });
             let cancel = CancellationToken::new();
-            let on_ctrl_c = cancel.clone();
+            let on_signal = cancel.clone();
             tokio::spawn(async move {
-                let _ = tokio::signal::ctrl_c().await;
-                on_ctrl_c.cancel();
+                stop_signal().await;
+                on_signal.cancel();
             });
             let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
             anycomputer::http::serve(addr, server, token, cancel).await?;

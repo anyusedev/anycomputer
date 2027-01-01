@@ -241,6 +241,12 @@ impl ComputerUseServer {
         &self.inner.controller
     }
 
+    /// Call this before the process exits, so that the keyboard is left as it
+    /// was. Blocks until the current action is done.
+    pub fn close(&self) {
+        self.inner.input.close();
+    }
+
     /// Run one action: check the controller, do it, record it in the audit
     /// stream. Failures go back to the model as tool errors (`isError`), not
     /// protocol errors, so it can read them and adjust.

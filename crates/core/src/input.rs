@@ -31,6 +31,7 @@ pub struct Input {
 #[derive(Default)]
 struct Starter {
     tx: Option<JobSender>,
+    thread: Option<thread::JoinHandle<()>>,
     /// The macOS permission prompt is shown on the first attempt only.
     prompted: bool,
 }
@@ -61,7 +62,7 @@ impl Input {
         }
         let (tx, rx) = mpsc::channel::<(Job, oneshot::Sender<Result<(), Error>>)>();
         let (ready_tx, ready_rx) = mpsc::channel();
-        thread::Builder::new()
+        let thread = thread::Builder::new()
             .name("input".into())
             .spawn(move || {
                 let settings = Settings { open_prompt_to_get_permissions: prompt, ..Settings::default() };
@@ -82,7 +83,20 @@ impl Input {
             .map_err(|e| Error::Input(e.to_string()))?;
         ready_rx.recv().map_err(|_| Error::Input("input thread died".into()))??;
         state.tx = Some(tx.clone());
+        state.thread = Some(thread);
         Ok(tx)
+    }
+
+    /// Finish the current action and close the connection to the OS. On X11,
+    /// enigo borrows unused keys for characters that the layout has no key for,
+    /// and only gives them back here. If processes exit without this, the X
+    /// server runs out of them, and then refuses new input connections.
+    pub fn close(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.tx = None;
+        if let Some(thread) = state.thread.take() {
+            let _ = thread.join();
+        }
     }
 
     async fn run(&self, job: impl FnOnce(&mut Enigo) -> Result<(), Error> + Send + 'static) -> Result<(), Error> {
@@ -241,14 +255,9 @@ fn resolve(keys: &[Key]) -> Result<Vec<Key>, Error> {
     Ok(keys.to_vec())
 }
 
-#[cfg(not(windows))]
-fn type_chunk(e: &mut Enigo, chunk: &[char]) -> Result<(), Error> {
-    e.text(&chunk.iter().collect::<String>()).map_err(input_err)
-}
-
-/// On Windows, enigo's `text` presses Return for "\n" and then types the
-/// character as well (same for tabs), so press those keys ourselves.
-#[cfg(windows)]
+/// Press Return and Tab ourselves: for line breaks, enigo's `text` presses the
+/// Linefeed key on X11 (which most apps ignore), adds an invisible character
+/// on macOS, and types them twice on Windows.
 fn type_chunk(e: &mut Enigo, chunk: &[char]) -> Result<(), Error> {
     for part in chunk.split_inclusive(|c| matches!(c, '\r' | '\n' | '\t')) {
         let (key, text) = match part.split_last() {
