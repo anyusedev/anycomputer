@@ -23,6 +23,8 @@ for tool in gh jq minisign npx; do
   command -v $tool >/dev/null || fail "$tool is missing. Install it with Homebrew."
 done
 [ -f "$key" ] || fail "The update key is not at $key."
+# Xcode can't get at its account then.
+if ioreg -n Root -d 1 | grep -q '"IOConsoleLocked" = Yes'; then fail "Unlock the screen, and keep it unlocked."; fi
 
 # --- What was built
 

@@ -353,7 +353,8 @@ restarts; the one to control the Mac takes effect immediately.
 
 Don't mark a release as a pre-release: installed copies don't see those.
 
-The Mac needs:
+The Mac needs to be unlocked while it signs, as Xcode can't reach its account
+otherwise, and to have:
 
 - Xcode, signed in to the Apple Developer account as its account holder. Xcode
   creates the Developer ID certificate the first time, and Apple keeps it.
