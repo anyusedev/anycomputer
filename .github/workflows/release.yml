@@ -76,8 +76,23 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: unsigned-macos
+          path: ${{ runner.temp }}/unsigned
+      # Only the two executables, so that the build can't bring along anything
+      # that would run here.
       - run: |
+          cd "$RUNNER_TEMP/unsigned"
           tar -xzf unsigned.tar.gz
+          take() { # <file>
+            # Also not through a folder that is a link.
+            if [ ! -f "$1" ] || [ "$(realpath "$1")" != "$(pwd -P)/$1" ]; then
+              echo "::error::$1 is not a file."
+              exit 1
+            fi
+            mkdir -p "$GITHUB_WORKSPACE/$(dirname "$1")"
+            install -m 755 "$1" "$GITHUB_WORKSPACE/$1"
+          }
+          take cli/anycomputer
+          take target/universal-apple-darwin/release/anycomputer-app
           jq -n '{plugins: {updater: {pubkey: env.ANYCOMPUTER_UPDATE_KEY}}}' > "$RUNNER_TEMP/release.json"
       - name: Sign and notarize
         env:

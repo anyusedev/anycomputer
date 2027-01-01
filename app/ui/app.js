@@ -46,6 +46,7 @@ function updateText(update) {
     case "up_to_date":
       return "Up to date.";
     case "available":
+      if (update.failed) return `Could not install version ${update.version}: choose Update in the tray menu to try again.`;
       return update.automatic
         ? `Version ${update.version} will be installed when no agent has been active for 10 minutes.`
         : `Version ${update.version} is available: choose Update in the tray menu.`;

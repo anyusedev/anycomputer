@@ -161,7 +161,7 @@ for _ in $(seq 8); do
   grep -q '"result"' "$work/reply"
   sleep 2
 done
-grep "Available" "$work/app.log"
+grep "Available.*automatic: true" "$work/app.log"
 if grep "Installing" "$work/app.log"; then echo "updated while an agent was active" >&2; exit 1; fi
 stop_app
 

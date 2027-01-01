@@ -41,10 +41,11 @@ pub enum Status {
     Checking,
     UpToDate,
     /// `automatic`: it gets installed once no agent is active. Otherwise the
-    /// person has to ask for it.
+    /// person has to ask for it. `failed`: installing it has failed before.
     Available {
         version: String,
         automatic: bool,
+        failed: bool,
     },
     Installing {
         version: String,
@@ -196,8 +197,10 @@ impl Updates {
         let needs_password = needs_password();
         let mut package = None;
         while found.elapsed() < CHECK_EVERY {
-            let automatic = self.settings.get().auto_update && !needs_password;
-            self.set_status(Status::Available { version: version.clone(), automatic });
+            let settings = self.settings.get();
+            let failed = settings.failed_update.as_ref() == Some(&version);
+            let automatic = settings.auto_update && !needs_password && !failed;
+            self.set_status(Status::Available { version: version.clone(), automatic, failed });
             *asked |= self.clicked.swap(false, Ordering::SeqCst);
             let idle = if *asked { Duration::ZERO } else { IDLE };
             if (*asked || automatic) && self.controller.is_idle(idle) {
@@ -235,12 +238,17 @@ impl Updates {
         // On Windows this ends the process, and the installer starts the app again.
         let result = tokio::task::spawn_blocking(move || installing.install(package)).await?;
         if let Err(e) = result {
-            let _ = self.settings.update(|s| s.start_hidden = false);
             if self.closed.load(Ordering::SeqCst) {
                 // Too much is shut down to go on. Start the old version again.
                 tracing::error!("can't install the update: {e}");
+                let failed = Some(update.version.clone());
+                let saved = self.settings.update(|s| (s.start_hidden, s.failed_update) = (false, failed));
+                if let Err(e) = saved {
+                    tracing::error!("can't save that the update failed: {e}");
+                }
                 self.restart().await;
             }
+            let _ = self.settings.update(|s| s.start_hidden = false);
             return Err(e.into());
         }
         self.restart().await
