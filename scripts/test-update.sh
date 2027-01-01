@@ -70,6 +70,10 @@ if command -v minisign >/dev/null; then
 fi
 python3 -m http.server $port --bind 127.0.0.1 --directory "$release" 2>"$work/web.log" &
 web=$!
+for _ in $(seq 60); do
+  if curl -sf -o /dev/null "$ANYCOMPUTER_UPDATE_URL"; then break; fi
+  sleep 0.5
+done
 
 echo "--- CLI"
 mkdir "$work/cli"
@@ -87,7 +91,9 @@ for cli_package in "$release"/anycomputer-cli-*; do
 done
 cp "$cli_package" "$work/good"
 echo >> "$cli_package"
-if "$cli" update; then echo "installed a changed package" >&2; exit 1; fi
+if "$cli" update 2> "$work/error"; then echo "installed a changed package" >&2; exit 1; fi
+cat "$work/error"
+grep -q "isn't signed by anycomputer" "$work/error"
 "$cli" --version | grep -F "$old"
 cp "$work/good" "$cli_package"
 if [ $os = windows ]; then
