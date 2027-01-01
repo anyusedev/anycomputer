@@ -20,20 +20,12 @@ use tokio_util::sync::CancellationToken;
 
 use crate::ComputerUseServer;
 
-/// Generate a random token for clients to send as `Authorization: Bearer <token>`.
+/// Generate a random token for clients to send as `Authorization: Bearer <token>`:
+/// 256 bits from the system's secure random generator, in hex.
 pub fn generate_token() -> String {
-    use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher, Hasher};
-    // 4 x 64 bits from the OS-seeded SipHash keys, mixed with time and pid.
-    let mut out = String::with_capacity(64);
-    for i in 0..4u64 {
-        let mut h = RandomState::new().build_hasher();
-        h.write_u64(i);
-        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
-        h.write_u32(std::process::id());
-        out.push_str(&format!("{:016x}", h.finish()));
-    }
-    out
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).expect("the system's random generator works");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -86,6 +78,7 @@ mod tests {
         let a = generate_token();
         let b = generate_token();
         assert_eq!(a.len(), 64);
+        assert!(a.bytes().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(a, b);
     }
 
