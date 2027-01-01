@@ -220,11 +220,10 @@ impl Input {
 
     pub async fn type_text(&self, text: String) -> Result<(), Error> {
         self.run(move |e, stop| {
-            // Type in chunks so long strings don't overrun the event queue.
+            let text = text.replace("\r\n", "\n").replace('\r', "\n");
             let chars: Vec<char> = text.chars().collect();
-            for chunk in chars.chunks(50) {
-                type_chunk(e, chunk)?;
-                stop.sleep(Duration::from_millis(10))?;
+            for chunk in chars.chunks(TYPE_AT_ONCE) {
+                type_chunk(e, chunk, stop)?;
             }
             Ok(())
         })
@@ -237,6 +236,7 @@ impl Input {
                 // Pressing all keys in order and releasing in reverse is
                 // clicking the last one with the others held.
                 with_held(e, &chord.keys, |_| Ok(()))?;
+                pace(2 * chord.keys.len() as u32, stop)?;
                 stop.sleep(Duration::from_millis(15))?;
             }
             Ok(())
@@ -294,24 +294,39 @@ fn resolve(keys: &[Key]) -> Result<Vec<Key>, Error> {
     Ok(keys.to_vec())
 }
 
+/// How many characters to type before a pause, so that long texts don't overrun
+/// the event queue. On macOS, as many as enigo puts in one event.
+const TYPE_AT_ONCE: usize = if cfg!(target_os = "macos") { 20 } else { 50 };
+const TYPE_PAUSE: Duration = Duration::from_millis(10);
+
+/// Wait as long as enigo wants between events. On macOS, it adds 20 ms to a
+/// total for each one, and sleeps for what is left of that when it is dropped:
+/// after a long text, that would hold up the next click, or quitting.
+fn pace(events: u32, stop: &Stop) -> Result<(), Error> {
+    let per_event = if cfg!(target_os = "macos") { Duration::from_millis(20) } else { Duration::ZERO };
+    stop.sleep(per_event * events)
+}
+
 /// Press Return and Tab ourselves: for line breaks, enigo's `text` presses the
 /// Linefeed key on X11 (which most apps ignore), adds an invisible character
 /// on macOS, and types them twice on Windows.
-fn type_chunk(e: &mut Enigo, chunk: &[char]) -> Result<(), Error> {
-    for part in chunk.split_inclusive(|c| matches!(c, '\r' | '\n' | '\t')) {
+fn type_chunk(e: &mut Enigo, chunk: &[char], stop: &Stop) -> Result<(), Error> {
+    for part in chunk.split_inclusive(|c| matches!(c, '\n' | '\t')) {
         let (key, text) = match part.split_last() {
             Some(('\n', text)) => (Some(Key::Return), text),
             Some(('\t', text)) => (Some(Key::Tab), text),
-            // "\r\n" is one line break.
-            Some(('\r', text)) => (None, text),
             _ => (None, part),
         };
-        e.text(&text.iter().collect::<String>()).map_err(input_err)?;
+        if !text.is_empty() {
+            e.text(&text.iter().collect::<String>()).map_err(input_err)?;
+            pace(1, stop)?;
+        }
         if let Some(key) = key {
             e.key(key, Direction::Click).map_err(input_err)?;
+            pace(2, stop)?;
         }
     }
-    Ok(())
+    stop.sleep(TYPE_PAUSE)
 }
 
 #[cfg(not(windows))]

@@ -373,6 +373,11 @@ fn types_text(probe: &Probe) {
         agent.call("computer_type", json!({"text": text}));
         expect_text(probe, text);
     }
+
+    // Every kind of line break is one.
+    probe.focus();
+    agent.call("computer_type", json!({"text": "one\r\ntwo\rthree"}));
+    expect_text(probe, "one\ntwo\nthree");
 }
 
 fn presses_keys(probe: &Probe) {
@@ -571,6 +576,8 @@ fn app_drives_the_desktop(probe: &Probe) {
         return;
     };
     assert!(post(PORT, None, None, "{}").is_err(), "port {PORT} is taken; is the app already running?");
+    #[cfg(target_os = "linux")]
+    let keymap = probe.keymap();
 
     // On Linux, keep the app's data apart from the user's.
     let data = if cfg!(target_os = "macos") {
@@ -606,4 +613,9 @@ fn app_drives_the_desktop(probe: &Probe) {
     let reason = paused.expect("the hotkey to pause control");
     assert!(reason.contains("paused"), "{reason}");
     agent.client.call_err("computer_screenshot", json!({}));
+
+    // It cleans up when it is asked to stop.
+    agent.client.stop(Stop::Terminate);
+    #[cfg(target_os = "linux")]
+    assert!(probe.keymap() == keymap, "the app left the keyboard layout changed");
 }

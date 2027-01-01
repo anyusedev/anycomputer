@@ -73,6 +73,8 @@ impl Client {
         if wait_for(STOP_TIMEOUT, || server.try_wait().unwrap()).is_none() {
             let _ = server.kill();
             let _ = server.wait();
+            // A second panic, while a test fails, would end the whole run.
+            assert!(std::thread::panicking(), "the server did not stop within {STOP_TIMEOUT:?}");
         }
     }
 

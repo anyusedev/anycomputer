@@ -225,6 +225,22 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Quit properly on SIGTERM (e.g. from `kill`, or logging out on Linux), so
+/// that `RunEvent::Exit` cleans up.
+#[cfg(unix)]
+fn exit_on_sigterm(app: AppHandle) {
+    use tokio::signal::unix::{SignalKind, signal};
+    tauri::async_runtime::spawn(async move {
+        match signal(SignalKind::terminate()) {
+            Ok(mut terminate) => {
+                terminate.recv().await;
+                app.exit(0);
+            }
+            Err(e) => tracing::warn!("can't clean up on SIGTERM: {e}"),
+        }
+    });
+}
+
 fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
@@ -327,6 +343,8 @@ fn main() {
 
             app.manage(state);
             build_tray(&handle)?;
+            #[cfg(unix)]
+            exit_on_sigterm(handle);
             Ok(())
         })
         .on_window_event(|window, event| {
