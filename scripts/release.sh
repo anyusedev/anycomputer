@@ -24,7 +24,7 @@ for tool in gh jq minisign npx; do
 done
 [ -f "$key" ] || fail "The update key is not at $key."
 # Xcode can't get at its account then.
-if ioreg -n Root -d 1 | grep -q '"IOConsoleLocked" = Yes'; then fail "Unlock the screen, and keep it unlocked."; fi
+if grep -q '"IOConsoleLocked" = Yes' <<< "$(ioreg -n Root -d 1)"; then fail "Unlock the screen, and keep it unlocked."; fi
 
 # --- What was built
 
