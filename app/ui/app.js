@@ -39,8 +39,34 @@ function renderStatus() {
   $("toggle").textContent = paused ? "Resume" : "Pause";
 }
 
+function updateText(update) {
+  switch (update.kind) {
+    case "checking":
+      return "Checking for updates…";
+    case "up_to_date":
+      return "Up to date.";
+    case "available":
+      if (update.failed) return `Could not install version ${update.version}: choose Update in the tray menu to try again.`;
+      return update.automatic
+        ? `Version ${update.version} will be installed when no agent has been active for 10 minutes.`
+        : `Version ${update.version} is available: choose Update in the tray menu.`;
+    case "installing":
+      return `Installing version ${update.version}…`;
+    case "failed":
+      return `Could not update: ${update.message}`;
+    default:
+      return "This build doesn't update itself.";
+  }
+}
+
+function renderUpdate() {
+  $("version").textContent = `anycomputer ${state.version}.`;
+  $("update").textContent = updateText(state.update);
+}
+
 function render() {
   renderStatus();
+  renderUpdate();
   $("url").textContent = state.url;
   $("token").textContent = tokenShown ? state.token : "••••••••••••••••";
   $("reveal").textContent = tokenShown ? "Hide" : "Show";
@@ -139,6 +165,11 @@ listen("activity", ({ payload }) => {
   if (payload.kind === "resumed") state.paused = false;
   renderStatus();
   addEvent(payload);
+});
+listen("update", ({ payload }) => {
+  if (!state) return;
+  state.update = payload;
+  renderUpdate();
 });
 listen("server-error", refresh);
 window.addEventListener("focus", refresh);

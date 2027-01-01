@@ -90,12 +90,35 @@ downscaled screenshots → full resolution. Failures come back as tool errors
   `Authorization: Bearer <token>`, and validates the `Host` header (against
   DNS rebinding). The app stores its token in its data directory, readable
   only by you (mode 0600; on Windows, your user profile's permissions).
+- **Pausing survives restarts**: a paused app stays paused when you reopen it
+  or when it updates itself, until you resume it.
+- **Signed updates only**: see [Updates](#updates).
 - **Audit log**: every action, refusal and pause shows in the window and in
   the logs.
 
 Remote access (an agent in the cloud) should go through an authenticated
 tunnel or relay in front of the loopback server. Never bind a public
 interface.
+
+## Updates
+
+The app and the CLI from a [release](https://github.com/anyusedev/anycomputer/releases)
+can update themselves. The builds in the next section can't.
+
+- **App**: it looks for a new release when it starts and every 6 hours. It
+  installs one, which restarts the app, once no agent has done anything for 10
+  minutes. Turn that off with **Install updates automatically** in the tray
+  menu. The same menu can check, or update right away. Updates to the `.deb`
+  package wait for you, as they need your password, and so do updates to a Mac
+  app that your account may not change.
+- **CLI**: run `anycomputer update`. Servers that are already running keep the
+  old version until your MCP client starts them again.
+
+Both only install files that are signed with the project's update key, for the
+version that was announced. The most an agent can do is click the tray menu, and
+so install that release earlier.
+
+After an update, agents that were connected to the app have to connect again.
 
 ## Download a build
 
@@ -184,8 +207,9 @@ Settings → Privacy & Security. The app's window shows which are missing:
   You can also limit the permission to certain apps there; anycomputer hasn't
   been tested with such a limit.
 
-Grants are tied to the code signature, so sign release builds with a stable
-identity, or every rebuild has to be granted again.
+Grants are tied to the code signature. Releases are signed with a Developer
+ID, so they keep the grants when they update. Other builds have to be granted
+again every time.
 
 ### Windows
 
@@ -304,8 +328,39 @@ Xvfb, and on Windows. Checked by hand only, on macOS 27: the on-screen
 indicator, and the refusals without the two permissions. Not tested yet:
 several monitors, and scaled displays on Windows.
 
+`scripts/test-update.sh` builds an old and a new version and checks that the old
+app and CLI turn into the new ones: not while an agent is active, not with a
+changed file, and without forgetting that control was paused. CI runs it on
+macOS, Ubuntu and Windows.
+
 On macOS, the screen recording permission takes effect after the app
 restarts; the one to control the Mac takes effect immediately.
+
+## Release a version
+
+1. Raise `version` in `Cargo.toml` and merge that.
+2. Run the [release workflow](https://github.com/anyusedev/anycomputer/actions/workflows/release.yml)
+   on `main`. It builds, signs and notarizes everything, and drafts a release.
+3. Try the draft's files, then publish it. Installed copies update to it from
+   then on.
+
+Don't mark a release as a pre-release: installed copies don't see those.
+
+The workflow needs this once, in the repository's settings:
+
+| Where | Name | What |
+|---|---|---|
+| Actions variable | `UPDATE_PUBLIC_KEY` | The `.pub` file of `npx @tauri-apps/cli signer generate -w update.key` |
+| Environment `release` | `UPDATE_PRIVATE_KEY`, `UPDATE_PRIVATE_KEY_PASSWORD` | The `update.key` file and its password |
+| Environment `apple-signing` | `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD` | A Developer ID Application certificate with its private key, as base64 of a `.p12` file |
+| Environment `apple-signing` | `APPLE_API_KEY`, `APPLE_API_ISSUER`, `APPLE_API_KEY_P8` | An App Store Connect API key for notarization: its ID, its issuer, and the `.p8` file |
+
+Limit both environments to the `main` branch and have them require a review, so
+that nothing is signed without a person's approval.
+
+**Keep a copy of the update key and its password somewhere safe.** Without them,
+installed copies can't be updated any more. If the certificate ever moves to
+another Apple team, every Mac has to grant the permissions again.
 
 ## Roadmap
 

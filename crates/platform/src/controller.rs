@@ -3,7 +3,7 @@
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use tokio::sync::broadcast;
@@ -46,6 +46,27 @@ pub struct Controller {
     expected_pointer: Mutex<Option<(i32, i32)>>,
     next_id: AtomicU64,
     events: broadcast::Sender<Event>,
+    activity: Mutex<Activity>,
+}
+
+/// What agents are doing, for a restart that must not interrupt them.
+struct Activity {
+    running: u32,
+    /// When the last action ended, or the start if there was none.
+    idle_since: Instant,
+    /// Set while no new action may start: why, for the agent.
+    held: Option<&'static str>,
+}
+
+/// An action that is being carried out. It ends when this is dropped.
+pub(crate) struct Running<'a>(&'a Mutex<Activity>);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        let mut activity = self.0.lock().unwrap();
+        activity.running -= 1;
+        activity.idle_since = Instant::now();
+    }
 }
 
 impl Controller {
@@ -57,7 +78,41 @@ impl Controller {
             expected_pointer: Mutex::new(None),
             next_id: AtomicU64::new(1),
             events,
+            activity: Mutex::new(Activity { running: 0, idle_since: Instant::now(), held: None }),
         }
+    }
+
+    /// Refuse new actions, for the reason given, if agents have done nothing
+    /// for at least `idle`. Returns whether it did. Unlike a pause, this is for
+    /// the app's own use, and doesn't show as one.
+    pub fn hold_if_idle(&self, idle: Duration, why: &'static str) -> bool {
+        let mut activity = self.activity.lock().unwrap();
+        let hold = activity.running == 0 && activity.idle_since.elapsed() >= idle;
+        if hold {
+            activity.held = Some(why);
+        }
+        hold
+    }
+
+    /// Undo `hold_if_idle`.
+    pub fn release_hold(&self) {
+        self.activity.lock().unwrap().held = None;
+    }
+
+    /// Whether agents have done nothing for at least `idle`.
+    pub fn is_idle(&self, idle: Duration) -> bool {
+        let activity = self.activity.lock().unwrap();
+        activity.running == 0 && activity.idle_since.elapsed() >= idle
+    }
+
+    /// Note that an action starts.
+    pub(crate) fn begin(&self) -> Result<Running<'_>, Error> {
+        let mut activity = self.activity.lock().unwrap();
+        if let Some(why) = activity.held {
+            return Err(Error::Refused(why.into()));
+        }
+        activity.running += 1;
+        Ok(Running(&self.activity))
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
@@ -145,6 +200,19 @@ mod tests {
         c.resume();
         // After resume the old position is forgotten.
         c.admit(Some((400, 300))).unwrap();
+    }
+
+    #[test]
+    fn holds_only_while_idle() {
+        let c = Controller::new(true);
+        let running = c.begin().unwrap();
+        assert!(!c.hold_if_idle(Duration::ZERO, "updating"), "held during an action");
+        drop(running);
+        assert!(!c.hold_if_idle(Duration::from_secs(60), "updating"), "held right after an action");
+        assert!(c.hold_if_idle(Duration::ZERO, "updating"));
+        assert!(matches!(c.begin(), Err(Error::Refused(why)) if why == "updating"));
+        c.release_hold();
+        assert!(c.begin().is_ok());
     }
 
     #[test]

@@ -6,12 +6,15 @@
 //! * An on-screen frame and label while an agent is in control.
 //! * A window with connection details, permission status (macOS) and a live
 //!   log of every action an agent takes.
+//! * Updates itself while no agent is active.
 //!
 //! Closing the window hides it; the server keeps running until Quit.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod indicator;
+mod settings;
+mod updates;
 
 use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -23,11 +26,14 @@ use anycomputer_platform::{
     ActionGuard, Controller, DisplaySelector, Event, LocalComputer, PauseReason, Permissions, ScreenshotBounds,
 };
 use serde::Serialize;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent, Wry};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tokio_util::sync::CancellationToken;
+
+use settings::SettingsFile;
+use updates::Updates;
 
 const PORT: u16 = 8765;
 /// Pauses agent control from anywhere. Command on macOS, Ctrl on Linux.
@@ -47,7 +53,22 @@ struct AppState {
     hotkey_error: Option<String>,
     recent: Arc<Mutex<VecDeque<Event>>>,
     cancel: CancellationToken,
+    settings: Arc<SettingsFile>,
+    updates: Arc<Updates>,
 }
+
+impl AppState {
+    /// Remember whether control is paused.
+    fn save_paused(&self) {
+        let paused = self.controller.is_paused();
+        if let Err(e) = self.settings.update(|s| s.paused = paused) {
+            tracing::error!("can't save whether agent control is paused: {e}");
+        }
+    }
+}
+
+/// The task that runs the MCP server.
+struct MainServer(Mutex<Option<tauri::async_runtime::JoinHandle<()>>>);
 
 struct TrayItems {
     status: MenuItem<Wry>,
@@ -65,10 +86,12 @@ struct Snapshot {
     platform: &'static str,
     permissions: Option<Permissions>,
     recent: Vec<Event>,
+    version: String,
+    update: updates::Status,
 }
 
 #[tauri::command]
-fn get_state(state: State<'_, AppState>) -> Snapshot {
+fn get_state(app: AppHandle, state: State<'_, AppState>) -> Snapshot {
     Snapshot {
         paused: state.controller.is_paused(),
         url: format!("http://127.0.0.1:{PORT}/mcp"),
@@ -79,6 +102,8 @@ fn get_state(state: State<'_, AppState>) -> Snapshot {
         platform: std::env::consts::OS,
         permissions: anycomputer_platform::permissions(),
         recent: state.recent.lock().unwrap().iter().cloned().collect(),
+        version: app.package_info().version.to_string(),
+        update: state.updates.status(),
     }
 }
 
@@ -192,16 +217,30 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, "status", "Agent control: active", false, None::<&str>)?;
     let toggle = MenuItem::with_id(app, "toggle", "Pause agent control", true, Some(PAUSE_HOTKEY))?;
     let show = MenuItem::with_id(app, "show", "Open window", true, None::<&str>)?;
+    let state = app.state::<AppState>();
+    let updates_on = state.updates.status() != updates::Status::Off;
+    let update = MenuItem::with_id(app, "update", "", false, None::<&str>)?;
+    let auto_update = CheckMenuItem::with_id(
+        app,
+        "auto-update",
+        "Install updates automatically",
+        updates_on,
+        updates_on && state.settings.get().auto_update,
+        None::<&str>,
+    )?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&status, &toggle, &sep, &show, &quit])?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(app, &[&status, &toggle, &sep, &show, &update, &auto_update, &sep2, &quit])?;
+    state.updates.attach_menu_item(update);
     app.manage(TrayItems { status, toggle });
+    update_tray(app, state.controller.is_paused());
 
     TrayIconBuilder::with_id("main")
         .icon(app.default_window_icon().cloned().expect("bundle has an icon"))
         .tooltip("anycomputer")
         .menu(&menu)
-        .on_menu_event(|app, event| match event.id().as_ref() {
+        .on_menu_event(move |app, event| match event.id().as_ref() {
             "toggle" => {
                 let state = app.state::<AppState>();
                 if state.controller.is_paused() {
@@ -211,6 +250,15 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 }
             }
             "show" => show_window(app),
+            "update" => app.state::<AppState>().updates.click(),
+            "auto-update" => {
+                let state = app.state::<AppState>();
+                let on = auto_update.is_checked().unwrap_or(false);
+                if let Err(e) = state.settings.update(|s| s.auto_update = on) {
+                    tracing::error!("can't save the setting: {e}");
+                }
+                state.updates.refresh();
+            }
             "quit" => {
                 app.state::<AppState>().cancel.cancel();
                 app.exit(0);
@@ -247,10 +295,16 @@ fn main() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![get_state, set_paused, request_screen_recording])
         .setup(move |app| {
             let handle = app.handle().clone();
-            let token = load_or_create_token(&app.path().app_data_dir()?)?;
+            let data_dir = app.path().app_data_dir()?;
+            let token = load_or_create_token(&data_dir)?;
+            let settings = Arc::new(SettingsFile::load(&data_dir));
+            if settings.get().paused {
+                controller.pause(PauseReason::User);
+            }
             // If another app holds the hotkey, start anyway and say so.
             let hotkey_error = handle
                 .global_shortcut()
@@ -265,6 +319,7 @@ fn main() {
             if let Some(e) = &hotkey_error {
                 tracing::error!("could not register the pause hotkey {PAUSE_HOTKEY}: {e}");
             }
+            let updates = Updates::new(&handle, controller.clone(), settings.clone());
             let state = AppState {
                 controller: controller.clone(),
                 token: token.clone(),
@@ -272,6 +327,8 @@ fn main() {
                 hotkey_error,
                 recent: Arc::new(Mutex::new(VecDeque::with_capacity(RECENT_EVENTS))),
                 cancel: CancellationToken::new(),
+                settings: settings.clone(),
+                updates: updates.clone(),
             };
 
             // Forward audit events to the window, the tray and the on-screen indicator.
@@ -297,8 +354,13 @@ fn main() {
                     };
                     indicator.on_event(&event);
                     match &event {
-                        Event::Paused { .. } => update_tray(&events_handle, true),
-                        Event::Resumed { .. } => update_tray(&events_handle, false),
+                        Event::Paused { .. } | Event::Resumed { .. } => {
+                            // Missing while the app is still starting; then `Exit` saves it.
+                            if let Some(state) = events_handle.try_state::<AppState>() {
+                                update_tray(&events_handle, state.controller.is_paused());
+                                state.save_paused();
+                            }
+                        }
                         Event::Action { .. } => {}
                     }
                     {
@@ -323,7 +385,7 @@ fn main() {
             let error_slot = state.server_error.clone();
             let cancel = state.cancel.clone();
             let err_handle = handle.clone();
-            tauri::async_runtime::spawn(async move {
+            let server = tauri::async_runtime::spawn(async move {
                 let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, PORT));
                 if let Err(e) = http::serve(addr, server, token, cancel).await {
                     tracing::error!("MCP server stopped: {e:#}");
@@ -332,8 +394,16 @@ fn main() {
                 }
             });
 
+            app.manage(MainServer(Mutex::new(Some(server))));
             app.manage(state);
             build_tray(&handle)?;
+            // Hidden in tauri.conf.json, so that it doesn't flash up after an update.
+            if settings.get().start_hidden {
+                let _ = settings.update(|s| s.start_hidden = false);
+            } else {
+                show_window(&handle);
+            }
+            tauri::async_runtime::spawn(async move { updates.run().await });
             #[cfg(unix)]
             exit_on_sigterm(handle);
             Ok(())
@@ -348,8 +418,13 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while starting the app")
         .run(|app, event| {
-            if let (RunEvent::Exit, Some(computer)) = (event, app.try_state::<Arc<LocalComputer>>()) {
-                computer.close();
+            if let RunEvent::Exit = event {
+                if let Some(state) = app.try_state::<AppState>() {
+                    state.save_paused();
+                }
+                if let Some(computer) = app.try_state::<Arc<LocalComputer>>() {
+                    computer.close();
+                }
             }
         });
 }
