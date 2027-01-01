@@ -12,10 +12,20 @@ your own agent.
 
 | Path | What |
 |---|---|
-| `crates/core` | Library: screen capture + coordinate mapping, input injection, the pause/takeover controller, MCP tools, HTTP transport |
+| `crates/platform` | Platform layer: screen capture, mouse and keyboard on each OS, plus the pause/takeover controller and audit events |
+| `crates/mcp` | MCP layer: the tools and the HTTP transport |
 | `crates/cli` | `anycomputer` binary: headless server over stdio or HTTP |
 | `app/src-tauri` | Desktop app: tray menu, pause hotkey, HTTP server, window with connection details and a live activity log |
 | `app/ui` | The app window (plain HTML/JS, no build step) |
+
+The MCP layer reaches the computer only through the `Computer` trait in
+`crates/platform`: it sends an `Action` (e.g. a click at a screenshot pixel)
+and gets an `Output` or an `Error` back. These are plain data, so a later
+relay can implement the same trait by passing them over a connection. The MCP
+layer builds without the system libraries for capture and input. The
+safety checks below are in the platform layer, on the computer being
+controlled, so a relay can't skip them. What differs between systems is in
+`crates/platform/src/os`, one file per OS.
 
 ## Tools
 
@@ -246,7 +256,8 @@ cargo test --workspace
 ```
 
 Unit tests cover coordinate mapping (Retina, multi-monitor offsets, zoom
-crops), key parsing, the controller, and token handling.
+crops), key parsing, the controller, token handling, and the MCP tools
+against a fake computer.
 
 The end-to-end tests start the server and send it MCP tool calls the way an
 agent does. They move the real pointer and type, so they only run when asked:
@@ -285,7 +296,8 @@ restarts; the one to control the Mac takes effect immediately.
   managers) in screenshots.
 - Choosing the display in the app; a tool to list displays.
 - Wayland input via libei.
-- Remote access: a relay the app dials out to, with pairing and OAuth.
+- Remote access: a relay the app dials out to, with pairing and OAuth, built
+  on the `Computer` trait.
 
 ## License
 

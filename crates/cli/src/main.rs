@@ -6,7 +6,8 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anycomputer::{ComputerUseServer, Controller, DisplaySelector, ScreenshotBounds, ServerOptions};
+use anycomputer_mcp::{ComputerUseServer, http};
+use anycomputer_platform::{Controller, DisplaySelector, LocalComputer, ScreenshotBounds};
 use clap::{Parser, Subcommand};
 use rmcp::ServiceExt;
 use tokio_util::sync::CancellationToken;
@@ -99,15 +100,13 @@ async fn stop_signal() {
 }
 
 async fn serve(cli: Cli) -> anyhow::Result<()> {
-    let options = ServerOptions {
-        display: cli.display.map_or(DisplaySelector::Primary, DisplaySelector::Index),
-        bounds: ScreenshotBounds { max_width: cli.max_width, max_height: cli.max_height },
-        takeover_detection: !cli.no_takeover_detection,
-    };
-    let controller = Arc::new(Controller::new(options.takeover_detection));
-    let server = ComputerUseServer::new(options, controller)?;
-    let result = serve_over(cli.transport.unwrap_or(Transport::Stdio), server.clone()).await;
-    server.close();
+    let display = cli.display.map_or(DisplaySelector::Primary, DisplaySelector::Index);
+    let bounds = ScreenshotBounds { max_width: cli.max_width, max_height: cli.max_height };
+    let controller = Arc::new(Controller::new(!cli.no_takeover_detection));
+    let computer = Arc::new(LocalComputer::new(display, bounds, controller, None));
+    let server = ComputerUseServer::new(computer.clone());
+    let result = serve_over(cli.transport.unwrap_or(Transport::Stdio), server).await;
+    computer.close();
     result
 }
 
@@ -132,7 +131,7 @@ async fn serve_over(transport: Transport, server: ComputerUseServer) -> anyhow::
         }
         Transport::Http { port, token } => {
             let token = token.unwrap_or_else(|| {
-                let t = anycomputer::http::generate_token();
+                let t = http::generate_token();
                 eprintln!("Bearer token: {t}");
                 t
             });
@@ -143,7 +142,7 @@ async fn serve_over(transport: Transport, server: ComputerUseServer) -> anyhow::
                 on_signal.cancel();
             });
             let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-            anycomputer::http::serve(addr, server, token, cancel).await?;
+            http::serve(addr, server, token, cancel).await?;
         }
     }
     Ok(())

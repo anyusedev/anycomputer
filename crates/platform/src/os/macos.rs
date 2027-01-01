@@ -6,6 +6,80 @@
 
 use std::ffi::{c_char, c_int};
 
+use enigo::{Enigo, Key, NewConError, Settings};
+
+use super::{Os, Permissions};
+
+pub(crate) struct MacOs;
+
+impl Os for MacOs {
+    /// As many as enigo puts in one event.
+    const TYPE_AT_ONCE: usize = 20;
+
+    /// enigo adds this to a total for each event, and sleeps for what is left
+    /// of that when it is dropped: after a long text, that would hold up the
+    /// next click, or quitting.
+    const EVENT_PAUSE: Duration = Duration::from_millis(20);
+
+    fn permissions() -> Option<Permissions> {
+        Some(Permissions {
+            accessibility: accessibility_granted(),
+            control_pane: control_pane(),
+            screen_recording: screen_recording_granted(),
+        })
+    }
+
+    /// Shows the system prompt (once per app; afterwards the user must use
+    /// System Settings).
+    fn request_screen_recording() -> bool {
+        // SAFETY: no preconditions.
+        unsafe { CGRequestScreenCaptureAccess() }
+    }
+
+    /// Without Screen Recording, macOS still "captures", but only the
+    /// wallpaper and an empty menu bar: refuse instead of misleading the model.
+    fn check_capture() -> Result<(), Error> {
+        if screen_recording_granted() {
+            return Ok(());
+        }
+        Err(Error::Capture(missing_permission(
+            "Screen Recording",
+            "Screen & System Audio Recording",
+            "restart this app",
+        )))
+    }
+
+    fn check_input() -> Result<(), Error> {
+        if accessibility_granted() { Ok(()) } else { Err(Self::input_start_error(NewConError::NoPermission)) }
+    }
+
+    fn input_start_error(e: NewConError) -> Error {
+        if matches!(e, NewConError::NoPermission) {
+            let pane = control_pane();
+            return Error::Input(missing_permission(pane, pane, "retry"));
+        }
+        Error::Input(format!("cannot open input connection: {e}"))
+    }
+
+    /// On macOS, each press says whether it is a click, a double-click and so
+    /// on. enigo counts any press soon after the last one, even in another
+    /// place or from another action, so two quick clicks on two buttons arrive
+    /// as a double-click on the second. Only a new handle starts from one again.
+    fn restart_click_count(enigo: &mut Enigo) -> Result<(), Error> {
+        let settings = Settings { open_prompt_to_get_permissions: false, ..Settings::default() };
+        *enigo = Enigo::new(&settings).map_err(Self::input_start_error)?;
+        Ok(())
+    }
+
+    /// The raw keycode, plus Shift if needed. enigo's own lookup must run on
+    /// the main thread and aborts the process from ours; see below.
+    fn keys_for_char(c: char) -> Result<Vec<Key>, Error> {
+        let (code, shift) = keycode_for_char(c)?;
+        let key = Key::Other(code.into());
+        Ok(if shift { vec![Key::Shift, key] } else { vec![key] })
+    }
+}
+
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
@@ -27,35 +101,19 @@ unsafe extern "C" {
     ) -> c_int;
 }
 
-#[derive(Debug, Clone, Copy, serde::Serialize)]
-pub struct Permissions {
-    pub accessibility: bool,
-    /// What System Settings calls the Accessibility permission here.
-    pub control_pane: &'static str,
-    pub screen_recording: bool,
-}
-
-pub fn check() -> Permissions {
-    Permissions {
-        accessibility: accessibility_granted(),
-        control_pane: control_pane(),
-        screen_recording: screen_recording_granted(),
-    }
-}
-
-pub fn accessibility_granted() -> bool {
+fn accessibility_granted() -> bool {
     // SAFETY: argument-less query with no preconditions.
     unsafe { AXIsProcessTrusted() }
 }
 
-pub fn screen_recording_granted() -> bool {
+fn screen_recording_granted() -> bool {
     // SAFETY: argument-less query with no preconditions.
     unsafe { CGPreflightScreenCaptureAccess() }
 }
 
 /// The name of the list in System Settings > Privacy & Security where the
 /// user allows this app to control the Mac.
-pub fn control_pane() -> &'static str {
+fn control_pane() -> &'static str {
     control_pane_on(os_version())
 }
 
@@ -89,18 +147,11 @@ fn parse_version(version: &str) -> (u32, u32) {
 }
 
 /// Error text for a missing permission, phrased for the model to relay.
-pub fn missing_permission(permission: &str, settings_pane: &str, then: &str) -> String {
+fn missing_permission(permission: &str, settings_pane: &str, then: &str) -> String {
     format!(
         "this app lacks the macOS {permission} permission; ask the user to allow it in System Settings > \
          Privacy & Security > {settings_pane}, then {then}"
     )
-}
-
-/// Show the system prompt for Screen Recording (once per app; afterwards
-/// the user must use System Settings).
-pub fn request_screen_recording() -> bool {
-    // SAFETY: no preconditions.
-    unsafe { CGRequestScreenCaptureAccess() }
 }
 
 // ---- keyboard layout -------------------------------------------------------
@@ -206,7 +257,7 @@ unsafe fn layout_scan(c: char) -> Option<(u16, bool)> {
 /// whether Shift is needed. Runs the lookup on the main thread, with a
 /// timeout rather than `exec_sync`, so a main queue that nothing services
 /// gives an error instead of hanging the input thread forever.
-pub fn keycode_for_char(c: char) -> Result<(u16, bool), Error> {
+fn keycode_for_char(c: char) -> Result<(u16, bool), Error> {
     let (tx, rx) = mpsc::channel();
     dispatch2::DispatchQueue::main().exec_async(move || {
         // SAFETY: we are on the main queue, as the TIS APIs require.

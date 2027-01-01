@@ -5,7 +5,7 @@
 //! The server works in physical pixels of the virtual desktop throughout, so
 //! the process must be per-monitor DPI aware (see [`become_dpi_aware`]).
 
-use enigo::Key;
+use enigo::{Enigo, Key};
 use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, HANDLE, HWND, POINT};
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
@@ -30,13 +30,52 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
 };
 
+use xcap::Monitor;
+
+use super::Os;
 use crate::Error;
+
+pub(crate) struct Windows;
+
+impl Os for Windows {
+    fn prepare_process() {
+        become_dpi_aware();
+    }
+
+    fn check_desktop() -> Result<(), Error> {
+        check_desktop()
+    }
+
+    fn check_pointer_target((x, y): (i32, i32)) -> Result<(), Error> {
+        // SAFETY: plain query.
+        check_window(unsafe { WindowFromPoint(POINT { x, y }) })
+    }
+
+    fn check_keyboard_target() -> Result<(), Error> {
+        // SAFETY: plain query.
+        check_window(unsafe { GetForegroundWindow() })
+    }
+
+    /// Logical space is already physical pixels; xcap's `scale_factor` is the
+    /// display scaling setting.
+    fn pixel_scale(_: &Monitor) -> Result<f64, Error> {
+        Ok(1.0)
+    }
+
+    fn move_pointer(_: &mut Enigo, x: i32, y: i32) -> Result<(), Error> {
+        move_pointer(x, y)
+    }
+
+    fn keys_for_char(c: char) -> Result<Vec<Key>, Error> {
+        keys_for_char(c)
+    }
+}
 
 /// Make this process see real pixels. Without it, Windows scales the
 /// coordinates of pointer calls but not of screenshots, so on a display at
 /// 150% clicks land 1.5x too far from the top left. Does nothing if the
 /// process already chose (the desktop app's event loop does).
-pub fn become_dpi_aware() {
+fn become_dpi_aware() {
     // SAFETY: no preconditions; fails if the awareness is already set.
     let aware = unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -49,7 +88,7 @@ pub fn become_dpi_aware() {
 
 /// Move the pointer to a point on any monitor. (enigo's absolute moves are
 /// relative to the primary monitor only.)
-pub fn move_pointer(x: i32, y: i32) -> Result<(), Error> {
+fn move_pointer(x: i32, y: i32) -> Result<(), Error> {
     // SAFETY: plain queries.
     let (left, top, width, height) = unsafe {
         (
@@ -88,9 +127,10 @@ fn normalize(pixel: i32, origin: i32, size: i32) -> i32 {
 /// The keys that type `c` on the current layout: Shift/Ctrl/Alt as needed,
 /// then the key itself. enigo leaves the modifier bits in the key code, so
 /// it can't press e.g. "A" or "+".
-pub fn keys_for_char(c: char) -> Result<Vec<Key>, Error> {
-    let unmapped =
-        || Error::InvalidArgument(format!("no key types {c:?} on the current keyboard layout; use computer_type"));
+fn keys_for_char(c: char) -> Result<Vec<Key>, Error> {
+    let unmapped = || {
+        Error::InvalidArgument(format!("no key types {c:?} on the current keyboard layout; type it as text instead"))
+    };
     let mut buf = [0u16; 2];
     let &mut [unit] = c.encode_utf16(&mut buf) else { return Err(unmapped()) };
     // SAFETY: plain queries; a null window gives this thread's layout.
@@ -114,7 +154,7 @@ pub fn keys_for_char(c: char) -> Result<Vec<Key>, Error> {
 
 /// Fail while Windows shows its secure desktop, which apps can neither
 /// capture nor control.
-pub fn check_desktop() -> Result<(), Error> {
+fn check_desktop() -> Result<(), Error> {
     // SAFETY: the handle is closed right away.
     unsafe {
         let desktop = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS).map_err(|_| {
@@ -129,19 +169,8 @@ pub fn check_desktop() -> Result<(), Error> {
     Ok(())
 }
 
-/// Fail if pointer input at this point would go to a more privileged app.
-/// Windows drops such input without reporting an error.
-pub fn check_point((x, y): (i32, i32)) -> Result<(), Error> {
-    // SAFETY: plain query.
-    check_window(unsafe { WindowFromPoint(POINT { x, y }) })
-}
-
-/// Like [`check_point`], for keyboard input.
-pub fn check_focus() -> Result<(), Error> {
-    // SAFETY: plain query.
-    check_window(unsafe { GetForegroundWindow() })
-}
-
+/// Fail if input to this window would go to a more privileged app. Windows
+/// drops such input without reporting an error.
 fn check_window(window: HWND) -> Result<(), Error> {
     let mut pid = 0;
     // SAFETY: `pid` outlives the call; a null or stale window leaves it 0.

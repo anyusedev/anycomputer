@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/cli", "app/src-tauri"]
+members = ["crates/platform", "crates/mcp", "crates/cli", "app/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -9,6 +9,7 @@ license = "AGPL-3.0-only"
 
 [workspace.dependencies]
 anyhow = "1"
+async-trait = "0.1"
 axum = "0.8"
 base64 = "0.22"
 enigo = "0.6"
@@ -23,4 +24,5 @@ tokio-util = "0.7"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 xcap = "0.9"
-anycomputer = { path = "crates/core" }
+anycomputer-mcp = { path = "crates/mcp" }
+anycomputer-platform = { path = "crates/platform", default-features = false }

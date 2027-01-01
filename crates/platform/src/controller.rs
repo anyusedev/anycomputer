@@ -17,7 +17,7 @@ const TAKEOVER_TOLERANCE: i32 = 3;
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Event {
-    Action { id: u64, at_ms: u64, tool: String, detail: String, outcome: Outcome },
+    Action { id: u64, at_ms: u64, action: &'static str, detail: String, outcome: Outcome },
     Paused { at_ms: u64, reason: PauseReason },
     Resumed { at_ms: u64 },
 }
@@ -86,7 +86,7 @@ impl Controller {
 
     /// Check an action may run. `pointer` is the current pointer position,
     /// used to notice a human taking over between agent actions.
-    pub fn admit(&self, pointer: Option<(i32, i32)>) -> Result<(), Error> {
+    pub(crate) fn admit(&self, pointer: Option<(i32, i32)>) -> Result<(), Error> {
         if self.is_paused() {
             return Err(Error::Paused);
         }
@@ -103,17 +103,17 @@ impl Controller {
     }
 
     /// Record where an action left the pointer.
-    pub fn pointer_moved(&self, pos: (i32, i32)) {
+    pub(crate) fn pointer_moved(&self, pos: (i32, i32)) {
         *self.expected_pointer.lock().unwrap() = Some(pos);
     }
 
-    pub fn record(&self, tool: &str, detail: String, outcome: Outcome) {
+    pub(crate) fn record(&self, action: &'static str, detail: String, outcome: Outcome) {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         match &outcome {
-            Outcome::Ok => tracing::info!(id, tool, %detail, "action"),
-            other => tracing::warn!(id, tool, %detail, outcome = ?other, "action not completed"),
+            Outcome::Ok => tracing::info!(id, action, %detail, "action"),
+            other => tracing::warn!(id, action, %detail, outcome = ?other, "action not completed"),
         }
-        let _ = self.events.send(Event::Action { id, at_ms: now_ms(), tool: tool.to_string(), detail, outcome });
+        let _ = self.events.send(Event::Action { id, at_ms: now_ms(), action, detail, outcome });
     }
 }
 

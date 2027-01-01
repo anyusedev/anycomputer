@@ -81,7 +81,7 @@ function addEvent(ev) {
   if (ev.kind === "action") {
     const outcome = typeof ev.outcome === "string" ? ev.outcome : Object.keys(ev.outcome)[0];
     li.className = outcome;
-    li.append(cell("time", time(ev.at_ms)), cell("tool", ev.tool));
+    li.append(cell("time", time(ev.at_ms)), cell("tool", ev.action));
     let detail = ev.detail;
     if (outcome !== "ok") detail = `${detail ? detail + " — " : ""}${Object.values(ev.outcome)[0]}`;
     li.append(cell("detail", detail));

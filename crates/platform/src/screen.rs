@@ -17,13 +17,13 @@
 use std::io::Cursor;
 use std::sync::Mutex;
 
-use base64::Engine;
 use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
 use image::imageops::{self, FilterType};
 use image::{ImageEncoder, RgbaImage};
 use xcap::Monitor;
 
-use crate::Error;
+use crate::os::{Current, Os};
+use crate::{Error, Image};
 
 /// Largest screenshot we send to the model, in pixels. Larger screens are
 /// downscaled to fit (keeping aspect ratio); smaller ones are sent as-is.
@@ -37,6 +37,12 @@ impl Default for ScreenshotBounds {
     /// 1080p: a good balance between accuracy and image-token cost.
     fn default() -> Self {
         Self { max_width: 1920, max_height: 1080 }
+    }
+}
+
+impl Error {
+    pub(crate) fn capture(e: impl std::fmt::Display) -> Self {
+        Error::Capture(e.to_string())
     }
 }
 
@@ -77,7 +83,7 @@ impl ScreenMap {
     }
 
     /// Screenshot coordinate -> global logical coordinate for input injection.
-    pub fn to_logical(&self, x: i32, y: i32) -> Result<(i32, i32), Error> {
+    pub fn to_logical(self, x: i32, y: i32) -> Result<(i32, i32), Error> {
         self.check(x, y)?;
         let lx = self.origin_x as f64 + (x as f64 + 0.5) * self.logical_width as f64 / self.shot_width as f64;
         let ly = self.origin_y as f64 + (y as f64 + 0.5) * self.logical_height as f64 / self.shot_height as f64;
@@ -85,14 +91,14 @@ impl ScreenMap {
     }
 
     /// Global logical coordinate -> screenshot coordinate (None if off this display).
-    pub fn from_logical(&self, lx: i32, ly: i32) -> Option<(i32, i32)> {
+    pub fn locate(&self, lx: i32, ly: i32) -> Option<(i32, i32)> {
         let x = ((lx - self.origin_x) as f64 * self.shot_width as f64 / self.logical_width as f64).floor() as i32;
         let y = ((ly - self.origin_y) as f64 * self.shot_height as f64 / self.logical_height as f64).floor() as i32;
         self.check(x, y).ok().map(|_| (x, y))
     }
 
     /// Screenshot-space rectangle `[x1, y1, x2, y2]` -> physical crop `(x, y, w, h)`.
-    pub fn to_physical_rect(&self, region: [i32; 4]) -> Result<(u32, u32, u32, u32), Error> {
+    pub fn to_physical_rect(self, region: [i32; 4]) -> Result<(u32, u32, u32, u32), Error> {
         let [x1, y1, x2, y2] = region;
         if x2 <= x1 || y2 <= y1 {
             return Err(Error::InvalidArgument(format!(
@@ -117,13 +123,6 @@ impl ScreenMap {
 pub fn fit_within((w, h): (u32, u32), bounds: ScreenshotBounds) -> (u32, u32) {
     let scale = (bounds.max_width as f64 / w as f64).min(bounds.max_height as f64 / h as f64).min(1.0);
     (((w as f64 * scale).round() as u32).max(1), ((h as f64 * scale).round() as u32).max(1))
-}
-
-/// An encoded image ready to return as MCP image content.
-pub struct Shot {
-    pub png_base64: String,
-    pub width: u32,
-    pub height: u32,
 }
 
 /// Captures one display. Which display is chosen once at startup.
@@ -161,11 +160,8 @@ impl Screen {
         let logical = (monitor.width().map_err(Error::capture)?, monitor.height().map_err(Error::capture)?);
         let physical = match physical {
             Some(p) => p,
-            // `scale_factor` is the display scaling setting on Windows, where
-            // logical space is already physical pixels.
-            None if cfg!(windows) => logical,
             None => {
-                let scale = monitor.scale_factor().map_err(Error::capture)? as f64;
+                let scale = Current::pixel_scale(monitor)?;
                 ((logical.0 as f64 * scale).round() as u32, (logical.1 as f64 * scale).round() as u32)
             }
         };
@@ -183,16 +179,7 @@ impl Screen {
     }
 
     fn capture_raw(&self) -> Result<(RgbaImage, ScreenMap), Error> {
-        // Without Screen Recording, macOS still "captures", but only the
-        // wallpaper and an empty menu bar: refuse instead of misleading the model.
-        #[cfg(target_os = "macos")]
-        if !crate::macos::screen_recording_granted() {
-            return Err(Error::Capture(crate::macos::missing_permission(
-                "Screen Recording",
-                "Screen & System Audio Recording",
-                "restart this app",
-            )));
-        }
+        Current::check_capture()?;
         let monitor = self.monitor()?;
         let raw = monitor.capture_image().map_err(Error::capture)?;
         let map = self.map_for(&monitor, Some((raw.width(), raw.height())))?;
@@ -200,19 +187,19 @@ impl Screen {
         Ok((raw, map))
     }
 
-    pub fn screenshot(&self) -> Result<(Shot, ScreenMap), Error> {
+    pub fn screenshot(&self) -> Result<Image, Error> {
         let (raw, map) = self.capture_raw()?;
         let img = if (raw.width(), raw.height()) == (map.shot_width, map.shot_height) {
             raw
         } else {
             imageops::resize(&raw, map.shot_width, map.shot_height, FilterType::Triangle)
         };
-        Ok((encode(&img)?, map))
+        encode(&img)
     }
 
     /// Full-resolution crop of a screenshot-space region, scaled to fit the
     /// screenshot bounds. Coordinates for later actions stay in screenshot space.
-    pub fn zoom(&self, region: [i32; 4]) -> Result<Shot, Error> {
+    pub fn zoom(&self, region: [i32; 4]) -> Result<Image, Error> {
         let (raw, map) = self.capture_raw()?;
         let (x, y, w, h) = map.to_physical_rect(region)?;
         let crop = imageops::crop_imm(&raw, x, y, w, h).to_image();
@@ -222,16 +209,12 @@ impl Screen {
     }
 }
 
-fn encode(img: &RgbaImage) -> Result<Shot, Error> {
-    let mut buf = Vec::with_capacity((img.width() * img.height()) as usize);
-    PngEncoder::new_with_quality(Cursor::new(&mut buf), CompressionType::Fast, PngFilter::Adaptive)
+fn encode(img: &RgbaImage) -> Result<Image, Error> {
+    let mut png = Vec::with_capacity((img.width() * img.height()) as usize);
+    PngEncoder::new_with_quality(Cursor::new(&mut png), CompressionType::Fast, PngFilter::Adaptive)
         .write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgba8)
         .map_err(|e| Error::Capture(format!("png encode: {e}")))?;
-    Ok(Shot {
-        png_base64: base64::engine::general_purpose::STANDARD.encode(&buf),
-        width: img.width(),
-        height: img.height(),
-    })
+    Ok(Image { png, width: img.width(), height: img.height() })
 }
 
 #[cfg(test)]
@@ -268,9 +251,9 @@ mod tests {
         let m = ScreenMap::new((1920, -200), (2560, 1440), (2560, 1440), ScreenshotBounds::default());
         for (x, y) in [(0, 0), (100, 200), (1919, 1079), (960, 540)] {
             let (lx, ly) = m.to_logical(x, y).unwrap();
-            assert_eq!(m.from_logical(lx, ly), Some((x, y)));
+            assert_eq!(m.locate(lx, ly), Some((x, y)));
         }
-        assert_eq!(m.from_logical(0, 0), None, "point on another display");
+        assert_eq!(m.locate(0, 0), None, "point on another display");
     }
 
     #[test]

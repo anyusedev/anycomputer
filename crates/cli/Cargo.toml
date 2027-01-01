@@ -17,7 +17,8 @@ harness = false
 [dependencies]
 anyhow.workspace = true
 clap = { version = "4", features = ["derive", "env"] }
-anycomputer.workspace = true
+anycomputer-mcp.workspace = true
+anycomputer-platform = { workspace = true, features = ["local"] }
 rmcp.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

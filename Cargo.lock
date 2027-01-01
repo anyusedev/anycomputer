@@ -102,35 +102,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "anycomputer"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.22.1",
- "dispatch2",
- "enigo",
- "image",
- "rmcp",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "tracing",
- "windows 0.62.2",
- "xcap",
-]
-
-[[package]]
 name = "anycomputer-app"
 version = "0.1.0"
 dependencies = [
- "anycomputer",
+ "anycomputer-mcp",
+ "anycomputer-platform",
  "anyhow",
  "serde",
- "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-global-shortcut",
@@ -144,7 +122,8 @@ dependencies = [
 name = "anycomputer-cli"
 version = "0.1.0"
 dependencies = [
- "anycomputer",
+ "anycomputer-mcp",
+ "anycomputer-platform",
  "anyhow",
  "base64 0.22.1",
  "block2",
@@ -165,6 +144,40 @@ dependencies = [
  "windows 0.62.2",
  "x11rb",
  "xkeysym",
+]
+
+[[package]]
+name = "anycomputer-mcp"
+version = "0.1.0"
+dependencies = [
+ "anycomputer-platform",
+ "anyhow",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "rmcp",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "anycomputer-platform"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "dispatch2",
+ "enigo",
+ "image",
+ "serde",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "windows 0.62.2",
+ "xcap",
 ]
 
 [[package]]

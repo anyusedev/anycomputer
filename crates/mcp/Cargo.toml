@@ -1,0 +1,23 @@
+[package]
+name = "anycomputer-mcp"
+description = "MCP server that lets agents use a computer, over stdio or Streamable HTTP"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anycomputer-platform.workspace = true
+anyhow.workspace = true
+axum.workspace = true
+base64.workspace = true
+rmcp.workspace = true
+schemars.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+rmcp = { workspace = true, features = ["client"] }
+serde_json.workspace = true
