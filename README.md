@@ -12,20 +12,34 @@ your own agent.
 
 | Path | What |
 |---|---|
+| `crates/protocol` | The protocol between the two layers below: a protobuf schema and the Rust types generated from it |
 | `crates/platform` | Platform layer: screen capture, mouse and keyboard on each OS, plus the pause/takeover controller and audit events |
 | `crates/mcp` | MCP layer: the tools and the HTTP transport |
 | `crates/cli` | `anycomputer` binary: headless server over stdio or HTTP |
 | `app/src-tauri` | Desktop app: tray menu, pause hotkey, HTTP server, window with connection details and a live activity log |
 | `app/ui` | The app window (plain HTML/JS, no build step) |
 
-The MCP layer reaches the computer only through the `Computer` trait in
-`crates/platform`: it sends an `Action` (e.g. a click at a screenshot pixel)
-and gets an `Output` or an `Error` back. These are plain data, so a later
-relay can implement the same trait by passing them over a connection. The MCP
-layer builds without the system libraries for capture and input. The
-safety checks below are in the platform layer, on the computer being
-controlled, so a relay can't skip them. What differs between systems is in
-`crates/platform/src/os`, one file per OS.
+The safety checks below are in the platform layer, on the computer being
+controlled, so a remote caller can't skip them. What differs between systems
+is in `crates/platform/src/os`, one file per OS.
+
+## Protocol
+
+The MCP layer reaches the computer only through the protocol in
+[`crates/protocol/proto`](crates/protocol/proto/anycomputer/v1): it sends a
+`PerformRequest` (e.g. a click at a screenshot pixel) and gets a
+`PerformResponse` with the result or an error. The protocol is the same
+wherever the two layers run:
+
+- **In one process**, as in the app and the CLI, the generated types are passed
+  directly through the `Computer` trait.
+- **On two machines**, the same messages travel encoded, as
+  [`link.proto`](crates/protocol/proto/anycomputer/v1/link.proto) describes.
+  Nothing uses this yet: it is for the relay in the [roadmap](#roadmap).
+
+Version 1 is stable. [`computer.proto`](crates/protocol/proto/anycomputer/v1/computer.proto)
+starts with the rules for changing it, and CI refuses changes that break
+existing callers or computers.
 
 ## Tools
 
@@ -281,7 +295,13 @@ cargo test --workspace
 
 Unit tests cover coordinate mapping (Retina, multi-monitor offsets, zoom
 crops), key parsing, the controller, token handling, and the MCP tools
-against a fake computer.
+against a fake computer, called both directly and through encoded messages.
+CI also checks the protocol with [buf](https://buf.build). To do the same:
+
+```bash
+npx @bufbuild/buf lint crates/protocol/proto
+npx @bufbuild/buf breaking crates/protocol/proto --against '.git#ref=origin/main,subdir=crates/protocol/proto'
+```
 
 The end-to-end tests start the server and send it MCP tool calls the way an
 agent does. They move the real pointer and type, so they only run when asked:
@@ -352,7 +372,7 @@ another Apple team, every Mac has to grant the permissions again.
 - Choosing the display in the app; a tool to list displays.
 - Wayland input via libei.
 - Remote access: a relay the app dials out to, with pairing and OAuth, built
-  on the `Computer` trait.
+  on the [protocol](#protocol).
 
 ## License
 

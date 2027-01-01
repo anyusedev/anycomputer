@@ -1,0 +1,274 @@
+// The protocol between whoever asks for actions (the MCP layer) and the
+// computer that carries them out (the platform layer).
+//
+// It is the same wherever the two run. In one process they pass these messages
+// to each other directly. On two machines the messages travel encoded, as
+// link.proto describes.
+//
+// Version 1 is stable. To change it:
+//
+// 1. Only add. Never remove, rename, renumber or change the type of anything.
+// 2. A receiver doesn't notice fields that it doesn't know. So add a field to
+//    an existing action only if an older computer can safely ignore it. For
+//    anything that changes what happens, add a new action or enum value: an
+//    older computer refuses those with CODE_UNSUPPORTED.
+// 3. Only a new action may return a new kind of result. New error codes can be
+//    added at any time, as callers can always use the message.
+// 4. Anything else needs a new package, anycomputer.v2, next to this one.
+
+syntax = "proto3";
+
+package anycomputer.v1;
+
+// A computer that an agent can see and control.
+service ComputerService {
+  // Do one thing, and answer when it is done. The computer does one action at
+  // a time, in the order they arrive. An action can't be called off once it is
+  // sent. Only GetInfo is different, as it does nothing to the computer.
+  //
+  // The computer itself decides whether to allow an action, whoever asks: it
+  // refuses them all while its user has paused control, for example. Nothing
+  // in this protocol resumes control, changes what is allowed, or updates the
+  // computer's software.
+  rpc Perform(PerformRequest) returns (PerformResponse);
+}
+
+// Coordinates are pixels of the latest screenshot that this computer took,
+// whichever caller asked for it.
+//
+// Keys are strings. A chord joins keys with "+", the modifiers first:
+// "ctrl+shift+t". These are the keys of version 1. Upper and lower case mean
+// the same, except for a character on its own: "A" is shift+a.
+//
+// - Modifiers: ctrl, shift, alt (Option on macOS), and cmd (Command on macOS,
+//   the Windows key on Windows, Super on Linux).
+// - Return, Tab, Escape, BackSpace, Delete, Insert (not on macOS), space,
+//   Caps_Lock, Up, Down, Left, Right, Home, End, Page_Up, Page_Down, F1 to F12.
+// - Any single character, with "plus" for +.
+//
+// A computer may know more names. It answers CODE_INVALID_ARGUMENT to others.
+message PerformRequest {
+  // If this is missing, the action is one that the computer doesn't know. It
+  // answers with CODE_UNSUPPORTED.
+  oneof action {
+    Screenshot screenshot = 1;
+    Zoom zoom = 2;
+    Click click = 3;
+    MouseMove mouse_move = 4;
+    LeftDrag left_drag = 5;
+    LeftMouseDown left_mouse_down = 6;
+    LeftMouseUp left_mouse_up = 7;
+    Scroll scroll = 8;
+    TypeText type_text = 9;
+    PressKeys press_keys = 10;
+    HoldKeys hold_keys = 11;
+    GetCursorPosition get_cursor_position = 12;
+    GetInfo get_info = 13;
+  }
+}
+
+message PerformResponse {
+  // If this is missing, the result is one that the caller doesn't know.
+  oneof result {
+    Done done = 1;
+    Image image = 2;
+    CursorPosition cursor_position = 3;
+    Error error = 4;
+    Info info = 5;
+  }
+}
+
+// A pixel of the latest screenshot. (0, 0) is the top left.
+message Point {
+  int32 x = 1;
+  int32 y = 2;
+}
+
+// See the whole screen. Returns an Image, which the coordinates of later
+// actions refer to.
+message Screenshot {}
+
+// See part of the screen at full resolution. Returns an Image. Coordinates
+// still refer to the latest screenshot, not to this image.
+message Zoom {
+  // Required.
+  Region region = 1;
+}
+
+// A part of the latest screenshot. The right and bottom edges are not in it.
+message Region {
+  int32 left = 1;
+  int32 top = 2;
+  int32 right = 3;
+  int32 bottom = 4;
+}
+
+// Click a mouse button. Returns Done.
+message Click {
+  // Required.
+  Button button = 1;
+  // How many times, 1 to 3. Required.
+  uint32 count = 2;
+  // Where to click. Missing: where the pointer is.
+  Point at = 3;
+  // Keys to hold during the click. May be empty.
+  string modifiers = 4;
+}
+
+enum Button {
+  BUTTON_UNSPECIFIED = 0;
+  BUTTON_LEFT = 1;
+  BUTTON_MIDDLE = 2;
+  BUTTON_RIGHT = 3;
+}
+
+// Move the pointer. Returns Done.
+message MouseMove {
+  // Required.
+  Point to = 1;
+}
+
+// Press the left button, move the pointer, and release the button. Returns
+// Done.
+message LeftDrag {
+  // Where to start. Missing: where the pointer is.
+  Point from = 1;
+  // Where to end. Required.
+  Point to = 2;
+}
+
+// Press the left button and keep it down. Returns Done.
+message LeftMouseDown {
+  // Where to press it. Missing: where the pointer is.
+  Point at = 1;
+}
+
+// Release the left button. Returns Done.
+message LeftMouseUp {
+  // Where to release it. Missing: where the pointer is.
+  Point at = 1;
+}
+
+// Turn the scroll wheel. Returns Done.
+message Scroll {
+  // Required.
+  ScrollDirection direction = 1;
+  // Wheel clicks, 1 to 50. Required.
+  uint32 amount = 2;
+  // Where to scroll. Missing: where the pointer is.
+  Point at = 3;
+  // Keys to hold while scrolling. May be empty.
+  string modifiers = 4;
+}
+
+enum ScrollDirection {
+  SCROLL_DIRECTION_UNSPECIFIED = 0;
+  SCROLL_DIRECTION_UP = 1;
+  SCROLL_DIRECTION_DOWN = 2;
+  SCROLL_DIRECTION_LEFT = 3;
+  SCROLL_DIRECTION_RIGHT = 4;
+}
+
+// Type text at the keyboard focus. Returns Done. The text may be private, so
+// keep it out of logs.
+message TypeText {
+  string text = 1;
+}
+
+// Press one or more keys or chords, separated by spaces: "ctrl+a Delete".
+// Returns Done.
+message PressKeys {
+  // Required.
+  string keys = 1;
+}
+
+// Hold one key or chord down for a while. Returns Done.
+message HoldKeys {
+  // Required.
+  string keys = 1;
+  // 0 to 10.
+  double seconds = 2;
+}
+
+// Ask where the pointer is. Returns a CursorPosition.
+message GetCursorPosition {}
+
+// Ask which actions the computer knows, so as not to offer an agent any that it
+// is too old for. Returns an Info. The computer may answer this before actions
+// that arrived earlier, and answers it even while control is paused. It doesn't
+// count as an agent using the computer.
+message GetInfo {}
+
+// The action was carried out.
+message Done {}
+
+message Image {
+  // The encoded image.
+  bytes data = 1;
+  // Its format: "image/png", "image/jpeg" or "image/webp". Only a new action
+  // may return others, as callers may be unable to show them.
+  string mime_type = 2;
+  // Its size in pixels.
+  uint32 width = 3;
+  uint32 height = 4;
+}
+
+message CursorPosition {
+  // Missing if the pointer is on a display that agents can't control.
+  Point point = 1;
+}
+
+message Info {
+  // The version of anycomputer on the computer, such as "0.1.0". To show to
+  // people: to know what the computer can do, look at the actions.
+  string app_version = 1;
+  // The actions it knows, by their field names in PerformRequest, such as
+  // "left_drag". The same for every caller: an action in here can still be
+  // refused with CODE_REFUSED.
+  repeated string actions = 2;
+}
+
+// Why an action failed.
+message Error {
+  // For programs. A code that the caller doesn't know means the same as
+  // CODE_UNSPECIFIED.
+  Code code = 1;
+  // For the agent: what went wrong and what to do about it. Always set.
+  string message = 2;
+
+  enum Code {
+    // No exact reason. The action may or may not have been carried out.
+    CODE_UNSPECIFIED = 0;
+    // The user has paused agent control. Nothing was done.
+    CODE_PAUSED = 1;
+    // The user moved the mouse, which paused agent control. Nothing was done.
+    CODE_TAKEOVER = 2;
+    // A coordinate is outside the screenshot. Nothing was done.
+    CODE_OUT_OF_BOUNDS = 3;
+    // Something else in the action is missing or wrong. The pointer may have
+    // moved, and in a sequence of keys, the ones before a wrong key may have
+    // been pressed.
+    CODE_INVALID_ARGUMENT = 4;
+    // This is not allowed, such as a click in anycomputer's own window. Nothing
+    // was done.
+    CODE_REFUSED = 5;
+    // The screen could not be captured.
+    CODE_CAPTURE_FAILED = 6;
+    // The mouse or keyboard could not be used. The action may have been
+    // carried out in part.
+    CODE_INPUT_FAILED = 7;
+    // The computer doesn't know this action, or a value in it. The caller may
+    // be newer than the computer. Nothing was done.
+    CODE_UNSUPPORTED = 8;
+    // The computer can't be reached. Nothing was done. Only the caller's own
+    // end of a link reports this.
+    CODE_UNAVAILABLE = 9;
+    // The link to the computer was lost before it answered, so the action may
+    // or may not have been carried out. Only the caller's own end of a link
+    // reports this.
+    CODE_OUTCOME_UNKNOWN = 10;
+    // The action reached the computer too late, so the screen may have changed
+    // since. Nothing was done. Only happens over a link.
+    CODE_EXPIRED = 11;
+  }
+}

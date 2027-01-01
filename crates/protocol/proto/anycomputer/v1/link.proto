@@ -1,0 +1,66 @@
+// How calls to ComputerService travel between two machines.
+//
+// They travel over a channel, which has to:
+//
+// - Deliver whole messages, in order, secret and unaltered.
+// - Tell each end who the other one is. Messages never say so themselves.
+// - Tell the computer whether a message was held up on the way, so that nobody
+//   in between can delay a click until something else is on the screen.
+// - Settle the version. Each end says which ones it speaks, and they use the
+//   newest that both do, or don't connect. Nobody in between can change that.
+//   This package is "anycomputer/1".
+//
+// How it does that, and which end opens it, makes no difference here. It stays
+// the same channel when it changes its encryption keys.
+//
+// The caller sends ToComputer messages and the computer sends FromComputer
+// messages. Each end ignores a message of a kind it doesn't know. So anything
+// that needs an answer has to be a new action, not a new kind of message.
+//
+// The channel is closed when either end closes it or the connection is lost:
+//
+// - Every call without a reply has failed with CODE_OUTCOME_UNKNOWN. The caller
+//   must not repeat it by itself, as a click that happens twice can do harm.
+// - The computer starts none of the calls that are still waiting, and cuts the
+//   current one short if it can. It lets go of every key and mouse button that
+//   a call left down, even while control is paused.
+//
+// A message is at most 32 MiB. The receiver checks that before decoding it, and
+// closes the channel if it is larger. To avoid that, the caller's end refuses a
+// larger call with CODE_INVALID_ARGUMENT, and the computer answers
+// CODE_CAPTURE_FAILED in place of a larger image.
+
+syntax = "proto3";
+
+package anycomputer.v1;
+
+import "anycomputer/v1/computer.proto";
+
+message ToComputer {
+  oneof message {
+    Call call = 1;
+  }
+}
+
+message FromComputer {
+  oneof message {
+    Reply reply = 1;
+  }
+}
+
+message Call {
+  // Picked by the caller. Not used before on this channel.
+  uint64 id = 1;
+  // If this is missing, the computer answers CODE_UNSUPPORTED.
+  PerformRequest request = 2;
+}
+
+// Every call gets one reply. The computer answers CODE_EXPIRED to a call that
+// was held up on the way. Time that a call waits at the computer, behind other
+// actions, doesn't count.
+message Reply {
+  // The id of the call that this answers.
+  uint64 id = 1;
+  // If this is missing, the call has failed with CODE_OUTCOME_UNKNOWN.
+  PerformResponse response = 2;
+}

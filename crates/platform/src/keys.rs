@@ -97,6 +97,16 @@ mod tests {
         assert_eq!(seq[1].keys, vec![Key::Backspace]);
     }
 
+    /// The keys that `computer.proto` promises.
+    #[test]
+    fn knows_the_keys_of_the_protocol() {
+        let names = "ctrl shift alt cmd Return Tab Escape BackSpace Delete space Caps_Lock Up Down Left Right \
+            Home End Page_Up Page_Down F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12 a A é plus";
+        parse_sequence(names).unwrap();
+        #[cfg(not(target_os = "macos"))]
+        parse_sequence("Insert").unwrap();
+    }
+
     #[test]
     fn rejects_bad_input() {
         assert!(parse_sequence("   ").is_err());

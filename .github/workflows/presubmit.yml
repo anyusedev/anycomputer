@@ -17,6 +17,23 @@ env:
     libxdo-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libgbm-dev libegl-dev
 
 jobs:
+  protocol:
+    runs-on: ubuntu-24.04
+    env:
+      BUF: npx -y @bufbuild/buf@1.76.0
+      PROTO: crates/protocol/proto
+    steps:
+      - uses: actions/checkout@v4
+      - run: $BUF lint $PROTO
+      - run: $BUF format --diff --exit-code $PROTO
+      - name: Check that version 1 still works with what is on main
+        run: |
+          git fetch --depth 1 origin main
+          # Only missing in the pull request that adds the protocol.
+          if git cat-file -e FETCH_HEAD:$PROTO; then
+            $BUF breaking $PROTO --against ".git#ref=$(git rev-parse FETCH_HEAD),subdir=$PROTO"
+          fi
+
   check:
     runs-on: ubuntu-24.04
     steps:
