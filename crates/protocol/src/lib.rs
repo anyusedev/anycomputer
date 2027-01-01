@@ -9,6 +9,8 @@
 use std::fmt;
 
 /// Version 1 of the protocol.
+// prost indents the lists in the schema's comments by one space too many.
+#[allow(clippy::doc_overindented_list_items)]
 pub mod v1 {
     include!(concat!(env!("OUT_DIR"), "/anycomputer.v1.rs"));
 }

@@ -32,8 +32,20 @@ service ComputerService {
   rpc Perform(PerformRequest) returns (PerformResponse);
 }
 
-// All coordinates are pixels of the latest screenshot. Keys and modifiers are
-// xdotool-style strings, such as "Return" or "ctrl+shift".
+// Coordinates are pixels of the latest screenshot that this computer took,
+// whichever caller asked for it.
+//
+// Keys are strings. A chord joins keys with "+", the modifiers first:
+// "ctrl+shift+t". These are the keys of version 1. Upper and lower case mean
+// the same, except for a character on its own: "A" is shift+a.
+//
+// - Modifiers: ctrl, shift, alt (Option on macOS), and cmd (Command on macOS,
+//   the Windows key on Windows, Super on Linux).
+// - Return, Tab, Escape, BackSpace, Delete, Insert (not on macOS), space,
+//   Caps_Lock, Up, Down, Left, Right, Home, End, Page_Up, Page_Down, F1 to F12.
+// - Any single character, with "plus" for +.
+//
+// A computer may know more names. It answers CODE_INVALID_ARGUMENT to others.
 message PerformRequest {
   // If this is missing, the action is one that the computer doesn't know. It
   // answers with CODE_UNSUPPORTED.
@@ -184,7 +196,8 @@ message Done {}
 message Image {
   // The encoded image.
   bytes data = 1;
-  // Its format, such as "image/png". Always set.
+  // Its format: "image/png", "image/jpeg" or "image/webp". Only a new action
+  // may return others, as callers may be unable to show them.
   string mime_type = 2;
   // Its size in pixels.
   uint32 width = 3;
@@ -213,8 +226,9 @@ message Error {
     CODE_TAKEOVER = 2;
     // A coordinate is outside the screenshot. Nothing was done.
     CODE_OUT_OF_BOUNDS = 3;
-    // Something else in the action is missing or wrong. In a sequence of keys,
-    // the ones before a wrong key may have been pressed.
+    // Something else in the action is missing or wrong. The pointer may have
+    // moved, and in a sequence of keys, the ones before a wrong key may have
+    // been pressed.
     CODE_INVALID_ARGUMENT = 4;
     // This is not allowed, such as a click in anycomputer's own window. Nothing
     // was done.
@@ -234,5 +248,8 @@ message Error {
     // or may not have been carried out. Only the caller's own end of a link
     // reports this.
     CODE_OUTCOME_UNKNOWN = 10;
+    // The action reached the computer too late, so the screen may have changed
+    // since. Nothing was done. Only happens over a link.
+    CODE_EXPIRED = 11;
   }
 }

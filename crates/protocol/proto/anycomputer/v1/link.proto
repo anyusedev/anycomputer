@@ -1,23 +1,33 @@
 // How calls to ComputerService travel between two machines.
 //
-// They need a channel that delivers whole messages, in order, and that keeps
-// them secret and unaltered. Each end knows who the other one is from the
-// channel, never from a message. How the channel does that, and which end opens
-// it, makes no difference here. The channel also settles the version: both ends
-// speak the one in this package, "anycomputer/1", or they don't connect.
+// They travel over a channel, which has to:
+//
+// - Deliver whole messages, in order, secret and unaltered.
+// - Tell each end who the other one is. Messages never say so themselves.
+// - Tell the computer whether a message was held up on the way, so that nobody
+//   in between can delay a click until something else is on the screen.
+// - Settle the version. Both ends speak the one in this package,
+//   "anycomputer/1", or they don't connect.
+//
+// How it does that, and which end opens it, makes no difference here. It stays
+// the same channel when it changes its encryption keys.
 //
 // The caller sends ToComputer messages and the computer sends FromComputer
-// messages. Each end ignores a message of a kind it doesn't know.
+// messages. Each end ignores a message of a kind it doesn't know. So anything
+// that needs an answer has to be a new action, not a new kind of message.
 //
-// When the channel closes:
+// The channel is closed when either end closes it or the connection is lost:
 //
 // - Every call without a reply has failed with CODE_OUTCOME_UNKNOWN. The caller
 //   must not repeat it by itself, as a click that happens twice can do harm.
-// - The computer releases the mouse button if a call left it down, and drops
-//   the replies it could not send.
+// - The computer starts none of the calls that are still waiting, and cuts the
+//   current one short if it can. It lets go of every key and mouse button that
+//   a call left down, even while control is paused.
 //
-// A message is at most 32 MiB. The receiver checks that before decoding it. If
-// a reply would be larger, the computer sends an error instead.
+// A message is at most 32 MiB. The receiver checks that before decoding it, and
+// closes the channel if it is larger. To avoid that, the caller's end refuses a
+// larger call with CODE_INVALID_ARGUMENT, and the computer answers
+// CODE_CAPTURE_FAILED in place of a larger image.
 
 syntax = "proto3";
 
@@ -40,12 +50,16 @@ message FromComputer {
 message Call {
   // Picked by the caller. Not used before on this channel.
   uint64 id = 1;
+  // If this is missing, the computer answers CODE_UNSUPPORTED.
   PerformRequest request = 2;
 }
 
-// Every call gets one reply.
+// Every call gets one reply. The computer answers CODE_EXPIRED to a call that
+// was held up on the way. Time that a call waits at the computer, behind other
+// actions, doesn't count.
 message Reply {
   // The id of the call that this answers.
   uint64 id = 1;
+  // If this is missing, the call has failed with CODE_OUTCOME_UNKNOWN.
   PerformResponse response = 2;
 }
