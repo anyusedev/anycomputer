@@ -8,8 +8,10 @@ cli=$1 version=$2 app=$3
 id=dev.anyuse.anycomputer.cli
 
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers"
-echo 'int main(void) { return 0; }' \
-  | clang -arch arm64 -arch x86_64 -mmacosx-version-min=15.0 -x c -o "$app/Contents/MacOS/anycomputer-cli" -
+# From a file, as clang reads it once for each processor.
+source=$(mktemp -d)/main.c
+echo 'int main(void) { return 0; }' > "$source"
+clang -arch arm64 -arch x86_64 -mmacosx-version-min=15.0 -o "$app/Contents/MacOS/anycomputer-cli" "$source"
 install -m 755 "$cli" "$app/Contents/Helpers/anycomputer"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
