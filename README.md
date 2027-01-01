@@ -345,7 +345,9 @@ restarts; the one to control the Mac takes effect immediately.
 3. On the Mac with the keys, check out the commit that it built and run
    `scripts/release.sh <id of the workflow run>`. It has Xcode sign and notarize
    the Mac app and CLI, signs all packages with the update key, checks them, and
-   drafts a release. With `--rehearse`, it leaves out the draft.
+   drafts a release. With `--rehearse`, it leaves out the draft and also takes a
+   build of another branch. Delete what a rehearsal made after trying it: the
+   signatures are real.
 4. Try the draft's files, then publish it. Installed copies update to it from
    then on.
 

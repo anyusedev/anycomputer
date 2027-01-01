@@ -26,17 +26,31 @@ done
 
 # --- What was built
 
-IFS=$'\t' read -r workflow branch commit conclusion < <(
-  gh api "repos/$repo/actions/runs/$run" --jq '[.path, .head_branch, .head_sha, .conclusion // "none"] | @tsv')
+IFS=$'\t' read -r workflow event from branch commit conclusion < <(
+  gh api "repos/$repo/actions/runs/$run" \
+    --jq '[.path, .event, .head_repository.full_name, .head_branch, .head_sha, .conclusion // "none"] | @tsv')
 [ "$workflow" = .github/workflows/release.yml ] || fail "Run $run is not from the release workflow."
+# A pull request from a fork can have a run of that workflow too, and a branch
+# called main. Its code must not get near the keys.
+[ "$event $from" = "workflow_dispatch $repo" ] || fail "Run $run was not started by hand in $repo."
 [ "$conclusion" = success ] || fail "Run $run has not succeeded: $conclusion."
-[ "$branch" = main ] || [ "$rehearse" ] || fail "Run $run built $branch, not main."
+if [ -z "$rehearse" ]; then
+  [ "$branch" = main ] || fail "Run $run built $branch, not main."
+  case $(gh api "repos/$repo/compare/$commit...main" --jq .status) in
+    ahead | identical) ;;
+    *) fail "$commit is not on main." ;;
+  esac
+fi
 # So that this script, the version and the public key are the ones of the build.
 [ "$(git rev-parse HEAD)" = "$commit" ] || fail "Run $run built another commit. First: git checkout $commit"
-git diff --quiet HEAD || fail "There are changes in this checkout that aren't committed."
+[ -z "$(git status --porcelain)" ] || fail "There are changes in this checkout that aren't committed."
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-if [ -z "$rehearse" ] && gh release view "v$version" --repo $repo >/dev/null 2>&1; then
-  fail "There already is a release or a draft of $version."
+if [ -z "$rehearse" ]; then
+  # The release would be of the commit that an existing tag names, not this one.
+  taken=$(gh api "repos/$repo/git/matching-refs/tags/v$version" --jq '.[].ref | sub("refs/tags/"; "")')
+  # These include drafts, which have no tag yet.
+  taken+=$'\n'$(gh api "repos/$repo/releases?per_page=100" --jq '.[].tag_name')
+  if grep -qxF "v$version" <<< "$taken"; then fail "There already is a tag, a release or a draft of $version."; fi
 fi
 
 work=$(cd "$(mktemp -d)" && pwd -P)
@@ -44,7 +58,11 @@ echo "Signing anycomputer $version, built from $commit, in $work"
 gh run download "$run" --repo $repo --dir "$work/built"
 packages=$work/packages
 mkdir "$packages" "$work/unsigned"
-cp "$work"/built/packages-*/* "$packages"
+# By name, so that nothing else a build may bring along gets into the release.
+for file in linux/anycomputer-linux-x86_64.{AppImage,deb} linux/anycomputer-cli-linux-x86_64.tar.gz \
+  windows/anycomputer-windows-x86_64-setup.exe windows/anycomputer-cli-windows-x86_64.exe; do
+  cp "$work/built/packages-$file" "$packages"
+done
 tar -xzf "$work/built/unsigned-macos/unsigned.tar.gz" -C "$work/unsigned"
 
 # --- The Mac app and CLI
@@ -96,15 +114,6 @@ sign anycomputer-cli
 cli=$work/signed-anycomputer-cli/anycomputer-cli.app/Contents/Helpers/anycomputer
 app=$work/signed-anycomputer/anycomputer.app
 
-# What Macs check before they open it, and keep the permissions for.
-by_team="anchor apple generic and certificate leaf[subject.OU] = $team"
-for signed in "$app" "$cli"; do
-  codesign --verify --strict -R="$by_team" "$signed"
-  codesign --verify -R=notarized --check-notarization "$signed"
-done
-xcrun stapler validate -q "$app"
-spctl --assess --type execute "$app"
-
 # The names that package.sh looks for.
 mkdir -p "$work/bundle/macos" "$work/bundle/dmg" "$work/cli" "$work/disk"
 ditto "$app" "$work/bundle/macos/anycomputer.app"
@@ -113,6 +122,29 @@ ditto "$cli" "$work/cli/anycomputer"
 ln -s /Applications "$work/disk/Applications"
 hdiutil create -quiet -volname anycomputer -srcfolder "$work/disk" -format UDZO "$work/bundle/dmg/anycomputer.dmg"
 scripts/package.sh "$work" "$work/cli/anycomputer" "$packages"
+
+# What Macs check before they open it, and keep the permissions for. On the
+# copies that people download.
+check() { # <app or executable> <identifier>
+  codesign --verify --strict \
+    -R="anchor apple generic and certificate leaf[subject.OU] = $team and identifier \"$2\"" "$1"
+  codesign --verify -R=notarized --check-notarization "$1"
+}
+check_app() { # <app>
+  check "$1" dev.anyuse.anycomputer
+  xcrun stapler validate -q "$1"
+  spctl --assess --type execute "$1"
+  [ "$(plutil -extract CFBundleShortVersionString raw "$1/Contents/Info.plist")" = "$version" ] || fail "$1 is not version $version."
+}
+mkdir "$work/check" "$work/mounted"
+tar -xzf "$packages/anycomputer-macos.app.tar.gz" -C "$work/check"
+tar -xzf "$packages/anycomputer-cli-macos.tar.gz" -C "$work/check"
+check_app "$work/check/anycomputer.app"
+check "$work/check/anycomputer" dev.anyuse.anycomputer.cli
+hdiutil attach -quiet -readonly -nobrowse -mountpoint "$work/mounted" "$packages/anycomputer-macos.dmg"
+trap 'hdiutil detach -quiet "$work/mounted"' EXIT
+check_app "$work/mounted/anycomputer.app"
+echo "The Mac packages are signed and notarized."
 
 # --- The signatures that installed copies check
 
@@ -125,6 +157,7 @@ ANYCOMPUTER_UPDATE_KEY=$(cat scripts/update-key.pub) scripts/verify-packages.sh 
 
 if [ "$rehearse" ]; then
   echo "Rehearsed. The packages are in $packages"
+  echo "Delete them after trying them: their signatures are real, so installed copies would accept them."
   exit
 fi
 gh release create "v$version" "$packages"/* --repo $repo --draft --target "$commit" \
