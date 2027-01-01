@@ -22,7 +22,7 @@ use anycomputer::{ActionGuard, ComputerUseServer, Controller, Event, PauseReason
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent, Wry};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent, Wry};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tokio_util::sync::CancellationToken;
 
@@ -225,6 +225,22 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Quit properly on SIGTERM (e.g. from `kill`, or logging out on Linux), so
+/// that `RunEvent::Exit` cleans up.
+#[cfg(unix)]
+fn exit_on_sigterm(app: AppHandle) {
+    use tokio::signal::unix::{SignalKind, signal};
+    tauri::async_runtime::spawn(async move {
+        match signal(SignalKind::terminate()) {
+            Ok(mut terminate) => {
+                terminate.recv().await;
+                app.exit(0);
+            }
+            Err(e) => tracing::warn!("can't clean up on SIGTERM: {e}"),
+        }
+    });
+}
+
 fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
@@ -306,6 +322,7 @@ fn main() {
             let guard: Arc<dyn ActionGuard> = Arc::new(OwnWindowGuard { app: handle.clone() });
             match ComputerUseServer::with_guard(options.clone(), controller.clone(), Some(guard)) {
                 Ok(server) => {
+                    app.manage(server.clone());
                     let error_slot = state.server_error.clone();
                     let cancel = state.cancel.clone();
                     let err_handle = handle.clone();
@@ -326,6 +343,8 @@ fn main() {
 
             app.manage(state);
             build_tray(&handle)?;
+            #[cfg(unix)]
+            exit_on_sigterm(handle);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -335,6 +354,11 @@ fn main() {
                 api.prevent_close();
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running the app");
+        .build(tauri::generate_context!())
+        .expect("error while starting the app")
+        .run(|app, event| {
+            if let (RunEvent::Exit, Some(server)) = (event, app.try_state::<ComputerUseServer>()) {
+                server.close();
+            }
+        });
 }
