@@ -59,6 +59,15 @@ build "$new" "$release"
 TAURI_SIGNING_PRIVATE_KEY=$(cat "$work/key") TAURI_SIGNING_PRIVATE_KEY_PASSWORD=test \
   scripts/sign-packages.sh "$new" "$release" "http://127.0.0.1:$port"
 cat "$release/latest.json"
+if command -v minisign >/dev/null; then
+  scripts/verify-packages.sh "$new" "$release"
+  # Another key must not pass.
+  tauri signer generate --ci -p test -w "$work/other" >/dev/null 2>&1
+  if ANYCOMPUTER_UPDATE_KEY=$(cat "$work/other.pub") scripts/verify-packages.sh "$new" "$release"; then
+    echo "accepted the wrong key" >&2
+    exit 1
+  fi
+fi
 python3 -m http.server $port --bind 127.0.0.1 --directory "$release" 2>"$work/web.log" &
 web=$!
 
@@ -81,7 +90,15 @@ echo >> "$cli_package"
 if "$cli" update; then echo "installed a changed package" >&2; exit 1; fi
 "$cli" --version | grep -F "$old"
 cp "$work/good" "$cli_package"
-"$cli" update
+if [ $os = windows ]; then
+  "$cli" update
+else
+  # Through a link, from another folder.
+  mkdir "$work/bin"
+  ln -s ../cli/anycomputer "$work/bin/anycomputer"
+  (cd / && "$work/bin/anycomputer" update)
+  [ -L "$work/bin/anycomputer" ]
+fi
 "$cli" --version | grep -F "$new"
 "$cli" update | grep "latest version"
 

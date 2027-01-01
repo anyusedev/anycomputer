@@ -24,13 +24,15 @@ minisign-verify = "0.3"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "system-proxy"] }
 rmcp.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
-self-replace = "1.5"
 semver = { version = "1", features = ["serde"] }
 serde.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+self-replace = "1.5"
 
 [target.'cfg(unix)'.dependencies]
 flate2 = "1"

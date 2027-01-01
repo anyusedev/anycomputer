@@ -3,7 +3,8 @@
 //!
 //! The updater plugin only installs files signed with our update key, for the
 //! version that the signature names. Nothing an agent or a remote caller sends
-//! can start an update or choose what gets installed.
+//! can choose what gets installed. At most, an agent can click the tray menu,
+//! and so install that release earlier.
 //!
 //! Only release builds update themselves: their configuration has the public
 //! half of the key, which is empty in tauri.conf.json.
@@ -75,8 +76,10 @@ pub struct Updates {
     settings: Arc<SettingsFile>,
     status: Mutex<Status>,
     menu_item: Mutex<Option<MenuItem<Wry>>>,
-    /// The person asked to check, or to install what was found.
+    /// The person clicked the menu item, and `run` hasn't acted on it yet.
     clicked: AtomicBool,
+    /// The app was shut down for the Windows installer.
+    closed: AtomicBool,
     wake: Notify,
 }
 
@@ -92,6 +95,7 @@ impl Updates {
             status: Mutex::new(if on { Status::Checking } else { Status::Off }),
             menu_item: Mutex::new(None),
             clicked: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
             wake: Notify::new(),
         })
     }
@@ -138,22 +142,24 @@ impl Updates {
         if self.status() == Status::Off {
             return;
         }
+        // The person asked to install what was found.
+        let mut asked = false;
         loop {
             self.set_status(Status::Checking);
-            self.clicked.store(false, Ordering::SeqCst);
-            let result = match self.check().await {
-                Ok(Some(update)) => self.install_when_idle(update).await,
-                Ok(None) => {
-                    self.set_status(Status::UpToDate);
-                    Ok(())
-                }
-                Err(e) => Err(e),
+            let status = match self.check().await {
+                Ok(Some(update)) => match self.install_when_idle(update, &mut asked).await {
+                    // It has waited long, so look whether there is a newer one.
+                    Ok(()) => continue,
+                    Err(e) => Status::Failed { message: format!("{e:#}") },
+                },
+                Ok(None) => Status::UpToDate,
+                Err(e) => Status::Failed { message: format!("{e:#}") },
             };
-            if let Err(e) = result {
-                self.set_status(Status::Failed { message: format!("{e:#}") });
-            }
+            asked = false;
+            self.clicked.store(false, Ordering::SeqCst);
+            self.set_status(status);
             let next = tokio::time::Instant::now() + CHECK_EVERY;
-            while !self.clicked.load(Ordering::SeqCst) {
+            while !self.clicked.swap(false, Ordering::SeqCst) {
                 tokio::select! {
                     _ = tokio::time::sleep_until(next) => break,
                     _ = self.wake.notified() => {}
@@ -167,8 +173,12 @@ impl Updates {
         let updater = self
             .app
             .updater_builder()
-            // Windows only: the plugin ends the process itself there.
+            // Windows only: the plugin ends the process itself there, unless
+            // the installer can't be started.
             .on_before_exit(move || {
+                let state = app.state::<AppState>();
+                state.save_paused();
+                state.updates.closed.store(true, Ordering::SeqCst);
                 if let Some(computer) = app.try_state::<Arc<LocalComputer>>() {
                     computer.close();
                 }
@@ -178,30 +188,31 @@ impl Updates {
         Ok(tokio::time::timeout(CHECK_TIMEOUT, updater.check()).await??)
     }
 
-    /// Returns only if the update was not installed.
-    async fn install_when_idle(&self, update: Update) -> anyhow::Result<()> {
+    /// Returns `Ok` if the update couldn't be installed for so long that there
+    /// may be a newer one by now.
+    async fn install_when_idle(&self, update: Update, asked: &mut bool) -> anyhow::Result<()> {
         let version = update.version.clone();
         let found = Instant::now();
         let needs_password = needs_password();
         let mut package = None;
-        // Look again after a while: there may be a newer one by then.
         while found.elapsed() < CHECK_EVERY {
             let automatic = self.settings.get().auto_update && !needs_password;
             self.set_status(Status::Available { version: version.clone(), automatic });
-            let asked = self.clicked.load(Ordering::SeqCst);
-            let idle = if asked { Duration::ZERO } else { IDLE };
-            if (asked || automatic) && self.controller.is_idle(idle) {
-                if package.is_none() {
-                    self.set_status(Status::Installing { version: version.clone() });
-                    package = Some(tokio::time::timeout(DOWNLOAD_TIMEOUT, update.download(|_, _| {}, || {})).await??);
-                }
+            *asked |= self.clicked.swap(false, Ordering::SeqCst);
+            let idle = if *asked { Duration::ZERO } else { IDLE };
+            if (*asked || automatic) && self.controller.is_idle(idle) {
+                self.set_status(Status::Installing { version: version.clone() });
+                let package = match &package {
+                    Some(package) => package,
+                    None => {
+                        let download = update.download(|_, _| {}, || {});
+                        package.insert(tokio::time::timeout(DOWNLOAD_TIMEOUT, download).await??)
+                    }
+                };
                 // An agent may have started again during the download.
                 if self.controller.hold_if_idle(idle, HOLD) {
-                    self.set_status(Status::Installing { version: version.clone() });
-                    let result = self.install(&update, package.take().unwrap_or_default()).await;
-                    if result.is_err() {
-                        self.controller.release_hold();
-                    }
+                    let result = self.install(&update, package.clone()).await;
+                    self.controller.release_hold();
                     return result;
                 }
             }
@@ -213,22 +224,30 @@ impl Updates {
         Ok(())
     }
 
+    /// Returns only if the update was not installed.
     async fn install(&self, update: &Update, package: Vec<u8>) -> anyhow::Result<()> {
         let hidden = self.app.get_webview_window("main").is_some_and(|w| !w.is_visible().unwrap_or(true));
         // Without this an update could hand control back to an agent, so don't
         // update if it can't be saved.
-        let paused = self.controller.is_paused();
-        self.settings.update(|s| (s.paused, s.start_hidden) = (paused, hidden))?;
+        self.settings.update(|s| (s.paused, s.start_hidden) = (self.controller.is_paused(), hidden))?;
 
         let installing = update.clone();
         // On Windows this ends the process, and the installer starts the app again.
         let result = tokio::task::spawn_blocking(move || installing.install(package)).await?;
         if let Err(e) = result {
             let _ = self.settings.update(|s| s.start_hidden = false);
+            if self.closed.load(Ordering::SeqCst) {
+                // Too much is shut down to go on. Start the old version again.
+                tracing::error!("can't install the update: {e}");
+                self.restart().await;
+            }
             return Err(e.into());
         }
+        self.restart().await
+    }
 
-        // The new version needs the port and the hotkey as soon as it starts.
+    async fn restart(&self) -> ! {
+        // The next one needs the port and the hotkey as soon as it starts.
         self.app.state::<AppState>().cancel.cancel();
         let server = self.app.state::<MainServer>().0.lock().unwrap().take();
         if let Some(server) = server {

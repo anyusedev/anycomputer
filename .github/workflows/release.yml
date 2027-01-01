@@ -44,21 +44,41 @@ jobs:
   macos:
     needs: version
     runs-on: macos-latest
-    environment: apple-signing
     steps:
       - uses: actions/checkout@v4
-      # Building runs code from many packages, so it doesn't get the secrets.
       - name: Build
         run: |
           rustup toolchain install stable --profile minimal -t aarch64-apple-darwin -t x86_64-apple-darwin
           rustup default stable
           jq -n '{plugins: {updater: {pubkey: env.ANYCOMPUTER_UPDATE_KEY}}}' > "$RUNNER_TEMP/release.json"
-          (cd app && $TAURI build --no-bundle --target universal-apple-darwin --config "$RUNNER_TEMP/release.json")
+          (cd app && $TAURI build --no-bundle --target universal-apple-darwin --config "$RUNNER_TEMP/release.json" -- --locked)
           for arch in aarch64 x86_64; do
             cargo build --release --locked -p anycomputer-cli --target $arch-apple-darwin
           done
           mkdir cli
           lipo -create -output cli/anycomputer target/{aarch64,x86_64}-apple-darwin/release/anycomputer
+          # An archive, as an artifact doesn't keep the permissions of files.
+          tar -czf unsigned.tar.gz cli/anycomputer target/universal-apple-darwin/release/anycomputer-app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-macos
+          path: unsigned.tar.gz
+          if-no-files-found: error
+
+  # On another machine than the build, which runs code from many packages that
+  # could take the secrets.
+  macos-sign:
+    needs: macos
+    runs-on: macos-latest
+    environment: apple-signing
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned-macos
+      - run: |
+          tar -xzf unsigned.tar.gz
+          jq -n '{plugins: {updater: {pubkey: env.ANYCOMPUTER_UPDATE_KEY}}}' > "$RUNNER_TEMP/release.json"
       - name: Sign and notarize
         env:
           CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -124,7 +144,7 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
           jq -n '{plugins: {updater: {pubkey: env.ANYCOMPUTER_UPDATE_KEY}}}' > "$RUNNER_TEMP/release.json"
-          (cd app && $TAURI build --bundles deb,appimage --config "$RUNNER_TEMP/release.json")
+          (cd app && $TAURI build --bundles deb,appimage --config "$RUNNER_TEMP/release.json" -- --locked)
           cargo build --release --locked -p anycomputer-cli
           scripts/package.sh target/release target/release/anycomputer packages
       - uses: actions/upload-artifact@v4
@@ -146,7 +166,7 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
           jq -n '{plugins: {updater: {pubkey: env.ANYCOMPUTER_UPDATE_KEY}}}' > release.json
-          (cd app && $TAURI build --bundles nsis --config ../release.json)
+          (cd app && $TAURI build --bundles nsis --config ../release.json -- --locked)
           cargo build --release --locked -p anycomputer-cli
           scripts/package.sh target/release target/release/anycomputer.exe packages
       - uses: actions/upload-artifact@v4
@@ -158,7 +178,7 @@ jobs:
   # Apart from the builds, so that the update key is only on a machine that
   # builds nothing.
   draft:
-    needs: [version, macos, linux, windows]
+    needs: [version, macos-sign, linux, windows]
     runs-on: ubuntu-24.04
     environment: release
     permissions:
@@ -169,6 +189,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
+          pattern: packages-*
           path: packages
           merge-multiple: true
       - name: Sign
@@ -180,6 +201,10 @@ jobs:
             "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION"
           # One for each system and processor, for the app and for the CLI.
           jq -e '.platforms | length == 9' packages/latest.json
+      - name: Check that installed copies will accept it
+        run: |
+          sudo apt-get update && sudo apt-get install -y minisign
+          scripts/verify-packages.sh "$VERSION" packages
       - name: Draft the release
         env:
           GH_TOKEN: ${{ github.token }}

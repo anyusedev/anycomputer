@@ -25,7 +25,13 @@ impl Default for Settings {
 
 pub struct SettingsFile {
     path: PathBuf,
-    current: Mutex<Settings>,
+    state: Mutex<State>,
+}
+
+struct State {
+    current: Settings,
+    /// What is in the file, if known. Not the same after a failed write.
+    saved: Option<Settings>,
 }
 
 impl SettingsFile {
@@ -38,29 +44,31 @@ impl SettingsFile {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
             Err(e) => Err(e),
         };
-        let settings = settings.unwrap_or_else(|e| {
+        let state = settings.map(|s| State { current: s.clone(), saved: Some(s) }).unwrap_or_else(|e| {
             tracing::error!("can't read {}, so agent control starts paused: {e}", path.display());
-            Settings { paused: true, ..Settings::default() }
+            State { current: Settings { paused: true, ..Settings::default() }, saved: None }
         });
-        Self { path, current: Mutex::new(settings) }
+        Self { path, state: Mutex::new(state) }
     }
 
     pub fn get(&self) -> Settings {
-        self.current.lock().unwrap().clone()
+        self.state.lock().unwrap().current.clone()
     }
 
-    /// Change the settings and save them if they are different.
+    /// Change the settings, and save them if the file doesn't have them yet. The
+    /// change counts until the app ends even if it can't be saved.
     pub fn update(&self, change: impl FnOnce(&mut Settings)) -> std::io::Result<()> {
-        let mut current = self.current.lock().unwrap();
-        let before = current.clone();
-        change(&mut current);
-        if *current == before {
+        let mut state = self.state.lock().unwrap();
+        change(&mut state.current);
+        if state.saved.as_ref() == Some(&state.current) {
             return Ok(());
         }
         // Replace the file in one step, so that it is never half written.
         let new = self.path.with_extension("json.new");
-        std::fs::write(&new, serde_json::to_vec_pretty(&*current)?)?;
-        std::fs::rename(&new, &self.path)
+        std::fs::write(&new, serde_json::to_vec_pretty(&state.current)?)?;
+        std::fs::rename(&new, &self.path)?;
+        state.saved = Some(state.current.clone());
+        Ok(())
     }
 }
 
@@ -84,6 +92,22 @@ mod tests {
         assert!(SettingsFile::load(&dir).get().paused);
         settings.update(|s| s.paused = false).unwrap();
         assert!(!SettingsFile::load(&dir).get().paused);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn saves_again_after_a_failed_write() {
+        let dir = temp_dir("failed-write");
+        let settings = SettingsFile::load(&dir);
+        let in_the_way = dir.join("settings.json.new");
+        std::fs::create_dir(&in_the_way).unwrap();
+        settings.update(|s| s.paused = true).unwrap_err();
+        assert!(settings.get().paused);
+        settings.update(|s| s.paused = true).unwrap_err();
+
+        std::fs::remove_dir(&in_the_way).unwrap();
+        settings.update(|s| s.paused = true).unwrap();
+        assert!(SettingsFile::load(&dir).get().paused);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

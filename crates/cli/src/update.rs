@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::io::Write;
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
@@ -62,26 +63,39 @@ pub async fn run() -> anyhow::Result<()> {
 
     println!("Downloading anycomputer {}...", latest.version);
     let file = get(&package.url).await?.bytes().await?;
-    verify(&file, &package.signature, key, &latest.version)?;
+    verify(&file, &package.signature, key, &package_name(), &latest.version)?;
     replace_this_executable(&unpack(&file)?)?;
     println!("Updated anycomputer from {current} to {}.", latest.version);
     println!("Servers that are already running keep the old version until your MCP client starts them again.");
     Ok(())
 }
 
-/// Check that the file was signed with our key, for this version. Without the
-/// version, someone could offer an old release, with its real signature, as new.
-fn verify(file: &[u8], signature: &str, key: &str, version: &Version) -> anyhow::Result<()> {
+/// The name that scripts/package.sh gives to the CLI for this system.
+fn package_name() -> String {
+    match std::env::consts::OS {
+        "macos" => "anycomputer-cli-macos.tar.gz".into(),
+        "windows" => format!("anycomputer-cli-windows-{}.exe", std::env::consts::ARCH),
+        os => format!("anycomputer-cli-{os}-{}.tar.gz", std::env::consts::ARCH),
+    }
+}
+
+/// Check that the file was signed with our key, as this package of this version.
+/// Otherwise someone could offer an old release or the wrong package, with its
+/// real signature.
+fn verify(file: &[u8], signature: &str, key: &str, name: &str, version: &Version) -> anyhow::Result<()> {
     let text = |base64: &str| anyhow::Ok(String::from_utf8(STANDARD.decode(base64)?)?);
     let key = PublicKey::decode(&text(key)?)?;
     let signature = Signature::decode(&text(signature)?)?;
     key.verify(file, &signature, false).context("the download isn't signed by anycomputer, so it was not installed")?;
     // The signature covers this comment: "timestamp:...\tfile:...\tversion:1.2.3".
-    let signed = signature.trusted_comment().split('\t').find_map(|field| field.strip_prefix("version:"));
+    let signed = |field: &str| {
+        let comment = signature.trusted_comment();
+        comment.split('\t').find_map(|f| f.strip_prefix(field)).unwrap_or("(none)").to_string()
+    };
+    let (signed_name, signed_version) = (signed("file:"), signed("version:"));
     ensure!(
-        signed.and_then(|v| v.parse().ok()).as_ref() == Some(version),
-        "the download is signed for version {}, not {version}, so it was not installed",
-        signed.unwrap_or("(none)")
+        signed_name == name && signed_version.parse().ok().as_ref() == Some(version),
+        "the download is signed as {signed_name} {signed_version}, not {name} {version}, so it was not installed"
     );
     Ok(())
 }
@@ -111,6 +125,19 @@ fn unpack(file: &[u8]) -> anyhow::Result<Vec<u8>> {
     Ok(file.to_vec())
 }
 
+/// `current` has to be the real path, not a symbolic link to it.
+#[cfg(unix)]
+fn move_over(new: &Path, current: &Path) -> std::io::Result<()> {
+    std::fs::rename(new, current)
+}
+
+/// Windows doesn't let go of an executable that is running, so that takes a
+/// few more steps.
+#[cfg(windows)]
+fn move_over(new: &Path, _current: &Path) -> std::io::Result<()> {
+    self_replace::self_replace(new)
+}
+
 fn replace_this_executable(new: &[u8]) -> anyhow::Result<()> {
     let current = std::env::current_exe()?.canonicalize()?;
     let replace = || -> std::io::Result<()> {
@@ -126,7 +153,7 @@ fn replace_this_executable(new: &[u8]) -> anyhow::Result<()> {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
             }
-            self_replace::self_replace(&path)
+            move_over(&path, &current)
         })();
         let _ = std::fs::remove_file(&path);
         result
@@ -139,18 +166,21 @@ mod tests {
     use super::*;
 
     // Made for this test with `tauri signer generate` and
-    // `tauri signer sign --app-version 1.2.3`, which signed the file "new\n".
-    const KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDRBNDNCOEQwRkM4ODgwODMKUldTRGdJajgwTGhEU205RXljdzhlY2g2dHZ5UGx0QUlZSFhuRXhhbjBoZnhYMWhNNy9YZlhWbXIK";
-    const SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTRGdJajgwTGhEU2xYNUtnY09mWW1KWTdrb2ZiV3djVzE2NzJnTzcrVXhMUjhFQVZsKytTTWY1OGhlSDdNSzRpczRSNmNocGNUS2dWUnV6elhoQXh6MElPOGFVcTZDcGdFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4ODQxMTY3CWZpbGU6Zgl2ZXJzaW9uOjEuMi4zClA4NWhMWFY4WUQ5SEhIb3RIMUM3b0U4VGJlSmYrYlJLUzB4UFY0ekJSWDNnY3JoWERpK3dnNFE1S2NleFp5YnZ3TlliNXJyaVZLSmVTL1dpcW5RRENnPT0K";
+    // `tauri signer sign --app-version 1.2.3`, which signed a file with "new\n".
+    const NAME: &str = "anycomputer-cli-test.tar.gz";
+    const KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEFGMzQ2RkJGQTExRkFBQUQKUldTdHFoK2h2MjgwcjJFcWNPMi9ha0x0VVBDMFlEbklHMHU4M3BFUTR2QjBaY2JQNzhoUGRYaTkK";
+    const SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTdHFoK2h2MjgwcjJZWTRCWmRHaURjbk1DU2Q3Z2ZZdXlJRCtJeUZ6OWN3Yk5Lb0F4T2ltOS9pdVIwWWo1bWdoVkJtL2tFdEhIMVFIOERDT3FVMThWbnVtYlI2Q21qM0FNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4ODQyNDEzCWZpbGU6YW55Y29tcHV0ZXItY2xpLXRlc3QudGFyLmd6CXZlcnNpb246MS4yLjMKOFBwdnRlY0xOOVhoT3k5WkE0SG1KK21VMGFtZndEQmVla1pMZGs3S25aUzlWTmpQdTlXQkpKcWNTa3gzVXpWKzJrSmpibmFDSC9pNDNOOW8xSyt3QXc9PQo=";
 
     #[test]
-    fn accepts_only_our_file_for_the_announced_version() {
+    fn accepts_only_the_right_file_and_version() {
         let version = Version::new(1, 2, 3);
-        verify(b"new\n", SIGNATURE, KEY, &version).unwrap();
+        verify(b"new\n", SIGNATURE, KEY, NAME, &version).unwrap();
 
-        let error = verify(b"bad\n", SIGNATURE, KEY, &version).unwrap_err();
+        let error = verify(b"bad\n", SIGNATURE, KEY, NAME, &version).unwrap_err();
         assert!(error.to_string().contains("isn't signed by anycomputer"), "{error}");
-        let error = verify(b"new\n", SIGNATURE, KEY, &Version::new(1, 2, 4)).unwrap_err();
-        assert!(error.to_string().contains("signed for version 1.2.3, not 1.2.4"), "{error}");
+        let error = verify(b"new\n", SIGNATURE, KEY, NAME, &Version::new(1, 2, 4)).unwrap_err();
+        assert!(error.to_string().contains("so it was not installed"), "{error}");
+        let error = verify(b"new\n", SIGNATURE, KEY, "another.tar.gz", &version).unwrap_err();
+        assert!(error.to_string().contains("signed as anycomputer-cli-test.tar.gz 1.2.3"), "{error}");
     }
 }
