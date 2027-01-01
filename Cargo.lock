@@ -125,8 +125,16 @@ dependencies = [
  "anycomputer-mcp",
  "anycomputer-platform",
  "anyhow",
+ "base64 0.22.1",
+ "block2",
  "clap",
  "dispatch2",
+ "image",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation",
  "rmcp",
  "serde_json",
  "tokio",
@@ -134,6 +142,8 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "windows 0.62.2",
+ "x11rb",
+ "xkeysym",
 ]
 
 [[package]]

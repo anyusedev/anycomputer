@@ -257,30 +257,32 @@ cargo test --workspace
 
 Unit tests cover coordinate mapping (Retina, multi-monitor offsets, zoom
 crops), key parsing, the controller, token handling, and the MCP tools
-against a fake computer. End-to-end runs so
-far:
+against a fake computer.
 
-- Linux, under Xvfb: the CLI over stdio and HTTP, and the app over HTTP,
-  including the on-screen indicator under a real window manager (openbox).
-- macOS 27 on Apple Silicon: the signed app over HTTP, driving TextEdit
-  (click, type, key chords such as `cmd+s`, shifted keys), zoom, pointer
-  read-back, refusals on the app's own window, the pause hotkey, and the
-  indicator (shown on screen, absent from screenshots). Also the refusals
-  without the two permissions.
-- macOS 15 (Apple Silicon and Intel), 26 and 27, on the CI runners: the unit
-  tests, and the app starting and answering over HTTP. Mouse, keyboard and
-  screenshots aren't tested there.
-- Windows, on the CI runner: the CLI over stdio, driving a text box (click
-  position, line breaks, non-ASCII text, chords, shifted keys), and the app
-  starting and answering over HTTP. Not yet tried by hand, on a scaled
-  display, or with several monitors.
-
-The Windows run is a test you can repeat on a desktop (it moves the pointer
-and types):
+The end-to-end tests start the server and send it MCP tool calls the way an
+agent does. They move the real pointer and type, so they only run when asked:
 
 ```bash
-cargo test -p anycomputer-cli --test windows_desktop -- --ignored
+cargo test -p anycomputer-cli --test desktop -- --ignored           # macOS, Linux (X11)
+cargo test -p anycomputer-cli --test windows_desktop -- --ignored   # Windows
 ```
+
+- **macOS and Linux** share one set of tests. They check what reaches a window
+  of their own: where clicks, drags and scrolls land, which text and keys
+  arrive, and that screenshots show the window where it is. They also check
+  that control pauses when you move the pointer, and that HTTP needs the token.
+  Set `ANYCOMPUTER_APP` to the desktop app's executable to also test the app,
+  including refusals on its own window and the pause hotkey. On macOS, the
+  terminal needs the [two permissions](#macos-permissions). On Linux you can
+  run them without touching your desktop:
+  `xvfb-run -s "-screen 0 2560x1440x24" cargo test ...`
+- **Windows** drives a text box: click position, line breaks, non-ASCII text,
+  chords, and shifted keys.
+
+CI runs them on macOS 15 (Apple Silicon and Intel), 26 and 27, on Ubuntu under
+Xvfb, and on Windows. Checked by hand only, on macOS 27: the on-screen
+indicator, and the refusals without the two permissions. Not tested yet:
+several monitors, and scaled displays on Windows.
 
 On macOS, the screen recording permission takes effect after the app
 restarts; the one to control the Mac takes effect immediately.

@@ -25,7 +25,7 @@ use anycomputer_platform::{
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent, Wry};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent, Wry};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tokio_util::sync::CancellationToken;
 
@@ -221,6 +221,22 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Quit properly on SIGTERM (e.g. from `kill`, or logging out on Linux), so
+/// that `RunEvent::Exit` cleans up.
+#[cfg(unix)]
+fn exit_on_sigterm(app: AppHandle) {
+    use tokio::signal::unix::{SignalKind, signal};
+    tauri::async_runtime::spawn(async move {
+        match signal(SignalKind::terminate()) {
+            Ok(mut terminate) => {
+                terminate.recv().await;
+                app.exit(0);
+            }
+            Err(e) => tracing::warn!("can't clean up on SIGTERM: {e}"),
+        }
+    });
+}
+
 fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
@@ -300,8 +316,10 @@ fn main() {
             // actions fail with an explanation until they are granted.
             let guard: Arc<dyn ActionGuard> = Arc::new(OwnWindowGuard { app: handle.clone() });
             let bounds = ScreenshotBounds::default();
-            let computer = LocalComputer::new(DisplaySelector::Primary, bounds, controller.clone(), Some(guard));
-            let server = ComputerUseServer::new(Arc::new(computer));
+            let computer =
+                Arc::new(LocalComputer::new(DisplaySelector::Primary, bounds, controller.clone(), Some(guard)));
+            app.manage(computer.clone());
+            let server = ComputerUseServer::new(computer);
             let error_slot = state.server_error.clone();
             let cancel = state.cancel.clone();
             let err_handle = handle.clone();
@@ -316,6 +334,8 @@ fn main() {
 
             app.manage(state);
             build_tray(&handle)?;
+            #[cfg(unix)]
+            exit_on_sigterm(handle);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -325,6 +345,11 @@ fn main() {
                 api.prevent_close();
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running the app");
+        .build(tauri::generate_context!())
+        .expect("error while starting the app")
+        .run(|app, event| {
+            if let (RunEvent::Exit, Some(computer)) = (event, app.try_state::<Arc<LocalComputer>>()) {
+                computer.close();
+            }
+        });
 }

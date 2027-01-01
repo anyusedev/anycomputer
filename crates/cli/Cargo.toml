@@ -9,6 +9,11 @@ license.workspace = true
 name = "anycomputer"
 path = "src/main.rs"
 
+# The macOS part needs the main thread, so this test has its own `main`.
+[[test]]
+name = "desktop"
+harness = false
+
 [dependencies]
 anyhow.workspace = true
 clap = { version = "4", features = ["derive", "env"] }
@@ -23,8 +28,41 @@ tracing-subscriber.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 dispatch2 = "0.3"
 
-[target.'cfg(windows)'.dev-dependencies]
+[dev-dependencies]
+base64.workspace = true
+image.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+x11rb = "0.13"
+xkeysym = "0.2"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-core-foundation",
+    "NSApplication",
+    "NSBox",
+    "NSColor",
+    "NSControl",
+    "NSEvent",
+    "NSGraphics",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSScreen",
+    "NSText",
+    "NSTextView",
+    "NSView",
+    "NSWindow",
+] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGError", "CGRemoteOperation", "libc"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSString"] }
+
+[target.'cfg(windows)'.dev-dependencies]
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

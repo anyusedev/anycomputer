@@ -5,7 +5,7 @@
 //! The server works in physical pixels of the virtual desktop throughout, so
 //! the process must be per-monitor DPI aware (see [`become_dpi_aware`]).
 
-use enigo::{Direction, Enigo, Key, Keyboard};
+use enigo::{Enigo, Key};
 use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, HANDLE, HWND, POINT};
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
@@ -34,7 +34,6 @@ use xcap::Monitor;
 
 use super::Os;
 use crate::Error;
-use crate::input::input_err;
 
 pub(crate) struct Windows;
 
@@ -65,25 +64,6 @@ impl Os for Windows {
 
     fn move_pointer(_: &mut Enigo, x: i32, y: i32) -> Result<(), Error> {
         move_pointer(x, y)
-    }
-
-    /// enigo's `text` presses Return for "\n" and then types the character as
-    /// well (same for tabs), so press those keys ourselves.
-    fn type_text(enigo: &mut Enigo, text: &str) -> Result<(), Error> {
-        for part in text.split_inclusive(['\r', '\n', '\t']) {
-            let (key, text) = match part.chars().last() {
-                Some('\n') => (Some(Key::Return), &part[..part.len() - 1]),
-                Some('\t') => (Some(Key::Tab), &part[..part.len() - 1]),
-                // "\r\n" is one line break.
-                Some('\r') => (None, &part[..part.len() - 1]),
-                _ => (None, part),
-            };
-            enigo.text(text).map_err(input_err)?;
-            if let Some(key) = key {
-                enigo.key(key, Direction::Click).map_err(input_err)?;
-            }
-        }
-        Ok(())
     }
 
     fn keys_for_char(c: char) -> Result<Vec<Key>, Error> {

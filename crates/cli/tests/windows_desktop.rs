@@ -7,12 +7,12 @@
 //! ```
 #![cfg(windows)]
 
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+mod support;
+
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
+use serde_json::json;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -22,64 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
-struct Server {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-    next_id: u64,
-}
-
-impl Server {
-    fn start() -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_anycomputer"))
-            .arg("stdio")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let (stdin, stdout) = (child.stdin.take().unwrap(), BufReader::new(child.stdout.take().unwrap()));
-        let mut server = Self { child, stdin, stdout, next_id: 1 };
-        server.request(
-            "initialize",
-            json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}),
-        );
-        server.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
-        server
-    }
-
-    fn send(&mut self, message: Value) {
-        writeln!(self.stdin, "{message}").unwrap();
-    }
-
-    fn request(&mut self, method: &str, params: Value) -> Value {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
-        loop {
-            let mut line = String::new();
-            assert!(self.stdout.read_line(&mut line).unwrap() > 0, "server exited");
-            let reply: Value = serde_json::from_str(&line).unwrap();
-            if reply["id"] == id {
-                return reply["result"].clone();
-            }
-        }
-    }
-
-    /// Call a tool and return the text of its result.
-    fn call(&mut self, tool: &str, arguments: Value) -> String {
-        let result = self.request("tools/call", json!({"name": tool, "arguments": arguments}));
-        assert_ne!(result["isError"], true, "{tool}: {result}");
-        let content = result["content"].as_array().unwrap();
-        content.iter().filter_map(|c| c["text"].as_str()).collect()
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
+use support::Client;
 
 /// Show a topmost multi-line text box at `rect` (x, y, w, h), on a thread
 /// that serves its messages until the process exits.
@@ -131,8 +74,8 @@ fn drives_a_text_box() {
     let (x, y) = (width * 3 / 4, height * 3 / 4);
     let text_box = show_text_box((x - 60, y - 40, 120, 80));
 
-    let mut server = Server::start();
-    let shot = server.call("computer_screenshot", json!({}));
+    let mut server = Client::stdio(&[]);
+    let shot = server.call("computer_screenshot", json!({})).text();
     let size = shot.trim_start_matches("Screenshot is ").trim_end_matches(" pixels.");
     let (shot_width, shot_height) = size.split_once('x').unwrap();
     let to_shot = |v: i32, shot: &str, screen: i32| v * shot.parse::<i32>().unwrap() / screen;

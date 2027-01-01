@@ -51,6 +51,12 @@ impl LocalComputer {
         Self { screen: Screen::new(display, bounds), input: Input::default(), controller, guard }
     }
 
+    /// Call this before the process exits, so that the keyboard is left as it
+    /// was. Cuts the current action short and refuses any others.
+    pub fn close(&self) {
+        self.input.close();
+    }
+
     fn guard_pointer(&self, point: (i32, i32)) -> Result<(), Error> {
         Current::check_pointer_target(point)?;
         match &self.guard {

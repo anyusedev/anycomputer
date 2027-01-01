@@ -6,13 +6,21 @@
 
 use std::ffi::{c_char, c_int};
 
-use enigo::{Key, NewConError};
+use enigo::{Enigo, Key, NewConError, Settings};
 
 use super::{Os, Permissions};
 
 pub(crate) struct MacOs;
 
 impl Os for MacOs {
+    /// As many as enigo puts in one event.
+    const TYPE_AT_ONCE: usize = 20;
+
+    /// enigo adds this to a total for each event, and sleeps for what is left
+    /// of that when it is dropped: after a long text, that would hold up the
+    /// next click, or quitting.
+    const EVENT_PAUSE: Duration = Duration::from_millis(20);
+
     fn permissions() -> Option<Permissions> {
         Some(Permissions {
             accessibility: accessibility_granted(),
@@ -51,6 +59,16 @@ impl Os for MacOs {
             return Error::Input(missing_permission(pane, pane, "retry"));
         }
         Error::Input(format!("cannot open input connection: {e}"))
+    }
+
+    /// On macOS, each press says whether it is a click, a double-click and so
+    /// on. enigo counts any press soon after the last one, even in another
+    /// place or from another action, so two quick clicks on two buttons arrive
+    /// as a double-click on the second. Only a new handle starts from one again.
+    fn restart_click_count(enigo: &mut Enigo) -> Result<(), Error> {
+        let settings = Settings { open_prompt_to_get_permissions: false, ..Settings::default() };
+        *enigo = Enigo::new(&settings).map_err(Self::input_start_error)?;
+        Ok(())
     }
 
     /// The raw keycode, plus Shift if needed. enigo's own lookup must run on

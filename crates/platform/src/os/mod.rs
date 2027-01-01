@@ -2,7 +2,9 @@
 //! [`Os`]; the defaults are for a system that needs nothing special there.
 //! Other code calls these instead of branching per system.
 
-use enigo::{Coordinate, Enigo, Key, Keyboard, Mouse, NewConError};
+use std::time::Duration;
+
+use enigo::{Coordinate, Enigo, Key, Mouse, NewConError};
 use xcap::Monitor;
 
 use crate::Error;
@@ -43,6 +45,13 @@ pub fn request_screen_recording() -> bool {
 }
 
 pub(crate) trait Os {
+    /// How many characters to type before a pause, so that long texts don't
+    /// overrun the event queue.
+    const TYPE_AT_ONCE: usize = 50;
+
+    /// How long enigo wants between two keyboard events.
+    const EVENT_PAUSE: Duration = Duration::ZERO;
+
     /// Set up this process, before anything else here is used.
     fn prepare_process() {}
 
@@ -93,8 +102,10 @@ pub(crate) trait Os {
         enigo.move_mouse(x, y, Coordinate::Abs).map_err(input_err)
     }
 
-    fn type_text(enigo: &mut Enigo, text: &str) -> Result<(), Error> {
-        enigo.text(text).map_err(input_err)
+    /// Make the next press count as a first click, not as part of a
+    /// double-click. By default apps do the counting, by time and place.
+    fn restart_click_count(_enigo: &mut Enigo) -> Result<(), Error> {
+        Ok(())
     }
 
     /// The keys to press together to type `c`.
