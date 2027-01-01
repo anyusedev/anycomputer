@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 use enigo::{Axis, Direction, Enigo, Key, Keyboard, Mouse, Settings};
 use tokio::sync::oneshot;
 
+use crate::Error;
 use crate::keys::Chord;
 use crate::os::{Current, Os};
-use crate::{Button, Error, ScrollDirection};
 
 type Job = Box<dyn FnOnce(&mut Enigo, &Stop) -> Result<(), Error> + Send>;
 type JobSender = mpsc::Sender<(Job, oneshot::Sender<Result<(), Error>>)>;
@@ -147,12 +147,7 @@ impl Input {
     }
 
     /// Click `count` times at the current position, with `modifiers` held.
-    pub async fn click(&self, button: Button, count: u32, modifiers: Vec<Key>) -> Result<(), Error> {
-        let button = match button {
-            Button::Left => enigo::Button::Left,
-            Button::Middle => enigo::Button::Middle,
-            Button::Right => enigo::Button::Right,
-        };
+    pub async fn click(&self, button: enigo::Button, count: u32, modifiers: Vec<Key>) -> Result<(), Error> {
         self.run(move |e, _| {
             Current::restart_click_count(e)?;
             with_held(e, &modifiers, |e| {
@@ -202,15 +197,9 @@ impl Input {
         .await
     }
 
-    pub async fn scroll(&self, direction: ScrollDirection, amount: u32, modifiers: Vec<Key>) -> Result<(), Error> {
-        let amount = amount as i32;
-        let (len, axis) = match direction {
-            ScrollDirection::Up => (-amount, Axis::Vertical),
-            ScrollDirection::Down => (amount, Axis::Vertical),
-            ScrollDirection::Left => (-amount, Axis::Horizontal),
-            ScrollDirection::Right => (amount, Axis::Horizontal),
-        };
-        self.run(move |e, _| with_held(e, &modifiers, |e| e.scroll(len, axis).map_err(input_err))).await
+    /// Turn the wheel by `amount` clicks: down or right, or up or left if negative.
+    pub async fn scroll(&self, amount: i32, axis: Axis, modifiers: Vec<Key>) -> Result<(), Error> {
+        self.run(move |e, _| with_held(e, &modifiers, |e| e.scroll(amount, axis).map_err(input_err))).await
     }
 
     pub async fn type_text(&self, text: String) -> Result<(), Error> {

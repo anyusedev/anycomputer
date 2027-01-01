@@ -22,7 +22,8 @@ When using the tools:
 - [MCP tools](https://raw.githubusercontent.com/anyusedev/anycomputer/main/crates/mcp/src/server.rs): tool names, descriptions and input schemas
 - [HTTP transport](https://raw.githubusercontent.com/anyusedev/anycomputer/main/crates/mcp/src/http.rs): token and `Host` header checks
 - [Command line](https://raw.githubusercontent.com/anyusedev/anycomputer/main/crates/cli/src/main.rs): the `anycomputer` commands and flags
-- [`Computer` trait](https://raw.githubusercontent.com/anyusedev/anycomputer/main/crates/platform/src/computer.rs): the actions and results that pass between the MCP and platform layers
+- [Protocol](https://raw.githubusercontent.com/anyusedev/anycomputer/main/crates/protocol/proto/anycomputer/v1/computer.proto): the actions, results and errors that pass between the MCP and platform layers, in protobuf
+- [Protocol between machines](https://raw.githubusercontent.com/anyusedev/anycomputer/main/crates/protocol/proto/anycomputer/v1/link.proto): how the same messages travel remotely, and what the secure channel under them must do; not used yet
 - [Controller](https://raw.githubusercontent.com/anyusedev/anycomputer/main/crates/platform/src/controller.rs): pausing, human takeover and audit events
 
 ## Contributing

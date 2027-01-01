@@ -3,14 +3,22 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use enigo::{Direction, Key};
+use anycomputer_protocol::v1::perform_request::Action;
+use anycomputer_protocol::v1::perform_response::Result as Outcome;
+use anycomputer_protocol::v1::{
+    Button, CursorPosition, Done, HoldKeys, Info, LeftDrag, LeftMouseDown, LeftMouseUp, MouseMove, PerformRequest,
+    PerformResponse, Point, PressKeys, Region, ScrollDirection, TypeText, Zoom,
+};
+use anycomputer_protocol::{ACTIONS, Computer};
+use enigo::{Axis, Direction, Key};
+use tokio::sync::Mutex;
 
-use crate::controller::{Controller, Outcome};
+use crate::controller::{self, Controller};
 use crate::input::Input;
 use crate::keys;
 use crate::os::{Current, Os};
 use crate::screen::{DisplaySelector, Screen, ScreenshotBounds};
-use crate::{Action, Computer, Error, Output, Point};
+use crate::{Error, audit};
 
 const MAX_CLICKS: u32 = 3;
 const MAX_SCROLL: u32 = 50;
@@ -35,6 +43,8 @@ pub struct LocalComputer {
     input: Input,
     controller: Arc<Controller>,
     guard: Option<Arc<dyn ActionGuard>>,
+    /// Held while an action runs, so that two of them never mix.
+    turn: Mutex<()>,
 }
 
 impl LocalComputer {
@@ -48,7 +58,7 @@ impl LocalComputer {
         guard: Option<Arc<dyn ActionGuard>>,
     ) -> Self {
         Current::prepare_process();
-        Self { screen: Screen::new(display, bounds), input: Input::default(), controller, guard }
+        Self { screen: Screen::new(display, bounds), input: Input::default(), controller, guard, turn: Mutex::new(()) }
     }
 
     /// Call this before the process exits, so that the keyboard is left as it
@@ -77,7 +87,7 @@ impl LocalComputer {
     /// the current pointer), check it with the guard, and move there.
     async fn aim(&self, at: Option<Point>) -> Result<(), Error> {
         let target = match at {
-            Some([x, y]) => self.screen.map()?.to_logical(x, y)?,
+            Some(Point { x, y }) => self.screen.map()?.to_logical(x, y)?,
             None => self.input.location().await?,
         };
         self.guard_pointer(target)?;
@@ -100,137 +110,211 @@ impl LocalComputer {
         }
     }
 
-    async fn mouse_button(&self, direction: Direction, at: Option<Point>) -> Result<Output, Error> {
+    async fn left_button(&self, direction: Direction, at: Option<Point>) -> Result<Outcome, Error> {
         self.aim(at).await?;
         self.input.button(enigo::Button::Left, direction).await?;
         self.sync_pointer().await;
-        Ok(Output::Done)
+        Ok(Outcome::Done(Done {}))
     }
 
     /// Carry out an action that the controller has admitted.
-    async fn run(&self, action: Action) -> Result<Output, Error> {
+    async fn run(&self, action: Option<Action>) -> Result<Outcome, Error> {
         Current::check_desktop()?;
-        check_limits(&action)?;
-        match action {
-            Action::Screenshot => return Ok(Output::Image(self.screen.screenshot()?)),
-            Action::Zoom { region } => return Ok(Output::Image(self.screen.zoom(region)?)),
-            Action::CursorPosition => {
-                let (x, y) = self.input.location().await?;
-                return Ok(Output::Position(self.screen.map()?.locate(x, y).map(|(x, y)| [x, y])));
+        match check(action)? {
+            Action::Screenshot(_) => return Ok(Outcome::Image(self.screen.screenshot()?)),
+            Action::Zoom(Zoom { region }) => {
+                let Region { left, top, right, bottom } = region.ok_or_else(|| missing("region"))?;
+                return Ok(Outcome::Image(self.screen.zoom([left, top, right, bottom])?));
             }
-            Action::Click { button, count, at, modifiers } => {
-                let modifiers = parse_modifiers(&modifiers)?;
-                self.aim(at).await?;
-                self.input.click(button, count, modifiers).await?;
+            Action::GetInfo(_) => return Ok(info()),
+            Action::GetCursorPosition(_) => {
+                let (x, y) = self.input.location().await?;
+                let point = self.screen.map()?.locate(x, y).map(|(x, y)| Point { x, y });
+                return Ok(Outcome::CursorPosition(CursorPosition { point }));
+            }
+            Action::Click(click) => {
+                let button = mouse_button(click.button())?;
+                let modifiers = parse_modifiers(&click.modifiers)?;
+                self.aim(click.at).await?;
+                self.input.click(button, click.count, modifiers).await?;
                 self.sync_pointer().await;
             }
-            Action::MouseMove { to: [x, y] } => {
-                let target = self.screen.map()?.to_logical(x, y)?;
+            Action::MouseMove(MouseMove { to }) => {
+                let to = to.ok_or_else(|| missing("coordinate"))?;
+                let target = self.screen.map()?.to_logical(to.x, to.y)?;
                 self.move_to(target).await?;
             }
-            Action::Drag { from, to } => {
+            Action::LeftDrag(LeftDrag { from, to }) => {
+                let to = to.ok_or_else(|| missing("coordinate"))?;
                 let map = self.screen.map()?;
                 let from = match from {
-                    Some([x, y]) => map.to_logical(x, y)?,
+                    Some(Point { x, y }) => map.to_logical(x, y)?,
                     None => self.input.location().await?,
                 };
-                let to = map.to_logical(to[0], to[1])?;
+                let to = map.to_logical(to.x, to.y)?;
                 self.guard_pointer(from)?;
                 self.guard_pointer(to)?;
                 self.input.drag(from, to).await?;
                 self.controller.pointer_moved(to);
             }
-            Action::MouseDown { at } => return self.mouse_button(Direction::Press, at).await,
-            Action::MouseUp { at } => return self.mouse_button(Direction::Release, at).await,
-            Action::Scroll { direction, amount, at, modifiers } => {
-                let modifiers = parse_modifiers(&modifiers)?;
-                self.aim(at).await?;
-                self.input.scroll(direction, amount, modifiers).await?;
+            Action::LeftMouseDown(LeftMouseDown { at }) => return self.left_button(Direction::Press, at).await,
+            Action::LeftMouseUp(LeftMouseUp { at }) => return self.left_button(Direction::Release, at).await,
+            Action::Scroll(scroll) => {
+                let (amount, axis) = wheel(scroll.direction(), scroll.amount)?;
+                let modifiers = parse_modifiers(&scroll.modifiers)?;
+                self.aim(scroll.at).await?;
+                self.input.scroll(amount, axis, modifiers).await?;
             }
-            Action::Type { text } => {
+            Action::TypeText(TypeText { text }) => {
                 self.guard_keyboard()?;
                 self.input.type_text(text).await?;
             }
-            Action::Key { keys } => {
+            Action::PressKeys(PressKeys { keys }) => {
                 let chords = keys::parse_sequence(&keys)?;
                 self.guard_keyboard()?;
                 self.input.press_chords(chords).await?;
             }
-            Action::HoldKey { keys, seconds } => {
+            Action::HoldKeys(HoldKeys { keys, seconds }) => {
                 let chord = keys::parse_chord(keys.trim())?;
                 self.guard_keyboard()?;
                 self.input.hold_chord(chord, Duration::from_secs_f64(seconds)).await?;
             }
         }
-        Ok(Output::Done)
+        Ok(Outcome::Done(Done {}))
     }
-}
 
-#[async_trait::async_trait]
-impl Computer for LocalComputer {
     /// Check with the controller, do it, and record it in the audit stream.
-    async fn perform(&self, action: Action) -> Result<Output, Error> {
-        let (name, detail) = (action.name(), action.detail());
+    async fn perform_audited(&self, action: Option<Action>) -> Result<Outcome, Error> {
+        let (name, detail) = match &action {
+            Some(action) => (audit::name(action), audit::detail(action)),
+            None => ("unknown", String::new()),
+        };
         let pointer = self.input.location().await.ok();
         if let Err(e) = self.controller.admit(pointer) {
-            self.controller.record(name, detail, Outcome::Blocked(e.to_string()));
+            self.controller.record(name, detail, controller::Outcome::Blocked(e.to_string()));
             return Err(e);
         }
         let result = self.run(action).await;
         let outcome = match &result {
-            Ok(_) => Outcome::Ok,
-            Err(e) => Outcome::Failed(e.to_string()),
+            Ok(_) => controller::Outcome::Ok,
+            Err(e) => controller::Outcome::Failed(e.to_string()),
         };
         self.controller.record(name, detail, outcome);
         result
     }
 }
 
-fn parse_modifiers(modifiers: &Option<String>) -> Result<Vec<Key>, Error> {
-    match modifiers.as_deref().map(str::trim) {
-        None | Some("") => Ok(vec![]),
-        Some(s) => Ok(keys::parse_chord(s)?.keys),
+#[async_trait::async_trait]
+impl Computer for LocalComputer {
+    async fn perform(&self, request: PerformRequest) -> PerformResponse {
+        // Not something that an agent does, so it isn't checked or recorded.
+        if let Some(Action::GetInfo(_)) = request.action {
+            return info().into();
+        }
+        let _turn = self.turn.lock().await;
+        match self.perform_audited(request.action).await {
+            Ok(outcome) => outcome.into(),
+            Err(e) => Outcome::Error(e.into()).into(),
+        }
     }
 }
 
-/// Check the limits given on each action.
-fn check_limits(action: &Action) -> Result<(), Error> {
-    let problem = match action {
-        Action::Click { count, .. } if !(1..=MAX_CLICKS).contains(count) => {
+fn info() -> Outcome {
+    let actions = ACTIONS.iter().map(|name| name.to_string()).collect();
+    Outcome::Info(Info { app_version: env!("CARGO_PKG_VERSION").into(), actions })
+}
+
+fn missing(what: &str) -> Error {
+    Error::InvalidArgument(format!("the {what} is missing"))
+}
+
+fn mouse_button(button: Button) -> Result<enigo::Button, Error> {
+    match button {
+        Button::Unspecified => Err(Error::Unsupported("mouse button")),
+        Button::Left => Ok(enigo::Button::Left),
+        Button::Middle => Ok(enigo::Button::Middle),
+        Button::Right => Ok(enigo::Button::Right),
+    }
+}
+
+fn wheel(direction: ScrollDirection, amount: u32) -> Result<(i32, Axis), Error> {
+    let amount = amount as i32;
+    match direction {
+        ScrollDirection::Unspecified => Err(Error::Unsupported("scroll direction")),
+        ScrollDirection::Up => Ok((-amount, Axis::Vertical)),
+        ScrollDirection::Down => Ok((amount, Axis::Vertical)),
+        ScrollDirection::Left => Ok((-amount, Axis::Horizontal)),
+        ScrollDirection::Right => Ok((amount, Axis::Horizontal)),
+    }
+}
+
+fn parse_modifiers(modifiers: &str) -> Result<Vec<Key>, Error> {
+    match modifiers.trim() {
+        "" => Ok(vec![]),
+        s => Ok(keys::parse_chord(s)?.keys),
+    }
+}
+
+/// Check that we know the action, and the limits that the protocol sets.
+fn check(action: Option<Action>) -> Result<Action, Error> {
+    let action = action.ok_or(Error::Unsupported("action"))?;
+    let problem = match &action {
+        Action::Click(click) if !(1..=MAX_CLICKS).contains(&click.count) => {
             format!("the click count must be 1-{MAX_CLICKS}")
         }
-        Action::Scroll { amount, .. } if !(1..=MAX_SCROLL).contains(amount) => {
+        Action::Scroll(scroll) if !(1..=MAX_SCROLL).contains(&scroll.amount) => {
             format!("scroll_amount must be 1-{MAX_SCROLL}")
         }
-        Action::HoldKey { seconds, .. } if !(0.0..=MAX_HOLD_SECS).contains(seconds) => {
+        Action::HoldKeys(hold) if !(0.0..=MAX_HOLD_SECS).contains(&hold.seconds) => {
             format!("duration must be 0-{MAX_HOLD_SECS} seconds")
         }
-        _ => return Ok(()),
+        _ => return Ok(action),
     };
     Err(Error::InvalidArgument(problem))
 }
 
 #[cfg(test)]
 mod tests {
+    use anycomputer_protocol::v1::{Click, GetInfo, Scroll};
+
     use super::*;
-    use crate::{Button, ScrollDirection};
-
-    fn click(count: u32) -> Action {
-        Action::Click { button: Button::Left, count, at: None, modifiers: None }
-    }
-
-    fn scroll(amount: u32) -> Action {
-        Action::Scroll { direction: ScrollDirection::Up, amount, at: None, modifiers: None }
-    }
 
     #[test]
     fn checks_limits() {
-        let hold = |seconds| Action::HoldKey { keys: "shift".into(), seconds };
+        let click = |count| Action::Click(Click { count, ..Default::default() });
+        let scroll = |amount| Action::Scroll(Scroll { amount, ..Default::default() });
+        let hold = |seconds| Action::HoldKeys(HoldKeys { keys: "shift".into(), seconds });
         for ok in [click(3), scroll(1), scroll(50), hold(0.0), hold(10.0)] {
-            assert_eq!(check_limits(&ok), Ok(()), "{ok:?}");
+            assert_eq!(check(Some(ok.clone())), Ok(ok));
         }
         for bad in [click(0), click(4), scroll(0), scroll(51), hold(-1.0), hold(f64::NAN)] {
-            assert!(matches!(check_limits(&bad), Err(Error::InvalidArgument(_))), "{bad:?}");
+            assert!(matches!(check(Some(bad.clone())), Err(Error::InvalidArgument(_))), "{bad:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn says_what_it_can_do_even_while_paused() {
+        let controller = Arc::new(Controller::new(true));
+        controller.pause(controller::PauseReason::User);
+        let mut events = controller.subscribe();
+        let computer =
+            LocalComputer::new(DisplaySelector::Primary, ScreenshotBounds::default(), controller.clone(), None);
+        let response = computer.perform(Action::GetInfo(GetInfo {}).into()).await;
+        let Some(Outcome::Info(info)) = response.result else { panic!("{response:?}") };
+        assert!(
+            ["screenshot", "left_drag", "get_info"].iter().all(|a| info.actions.iter().any(|b| a == b)),
+            "{info:?}"
+        );
+        assert!(events.try_recv().is_err(), "it isn't in the audit log");
+    }
+
+    /// Values that a newer caller may send. They must not become something else.
+    #[test]
+    fn refuses_what_it_does_not_know() {
+        assert!(matches!(check(None), Err(Error::Unsupported(_))));
+        let click = Click { button: 99, ..Default::default() };
+        assert!(matches!(mouse_button(click.button()), Err(Error::Unsupported(_))));
+        let scroll = Scroll { direction: 99, ..Default::default() };
+        assert!(matches!(wheel(scroll.direction(), 1), Err(Error::Unsupported(_))));
     }
 }

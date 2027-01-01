@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/platform", "crates/mcp", "crates/cli", "app/src-tauri"]
+members = ["crates/protocol", "crates/platform", "crates/mcp", "crates/cli", "app/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -15,6 +15,7 @@ base64 = "0.22"
 enigo = "0.6"
 getrandom = "0.4"
 image = { version = "0.25", default-features = false, features = ["png"] }
+prost = "0.14"
 rmcp = { version = "3.11", features = ["server", "macros", "transport-io", "transport-streamable-http-server"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
@@ -26,4 +27,5 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 xcap = "0.9"
 anycomputer-mcp = { path = "crates/mcp" }
-anycomputer-platform = { path = "crates/platform", default-features = false }
+anycomputer-platform = { path = "crates/platform" }
+anycomputer-protocol = { path = "crates/protocol" }
