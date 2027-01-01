@@ -19,7 +19,7 @@ use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{CGError, CGWarpMouseCursorPosition};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
-use super::{Button, COLORS, Event, HEIGHT, Mods, Scroll, WIDTH};
+use super::{Button, COLORS, Event, HEIGHT, Mods, Scroll, WIDTH, place};
 use crate::support::wait_for;
 
 pub struct Probe {
@@ -71,8 +71,7 @@ impl Probe {
         // where AppKit's coordinates start, with y pointing up.
         let screen = NSScreen::screens(mtm).objectAtIndex(0).frame().size;
         let screen = (screen.width as i32, screen.height as i32);
-        // Towards the bottom right, where a wrong scale factor misses by the most.
-        let origin = (screen.0 * 3 / 4 - WIDTH / 2, screen.1 * 3 / 4 - HEIGHT / 2);
+        let origin = place(screen);
         let content = rect(origin.0, screen.1 - origin.1 - HEIGHT, WIDTH, HEIGHT);
         // SAFETY: `setReleasedWhenClosed(false)` leaves the window to its `Retained`.
         let window = unsafe {

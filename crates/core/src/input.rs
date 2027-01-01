@@ -122,6 +122,7 @@ impl Input {
     /// Click `count` times at the current position, with `modifiers` held.
     pub async fn click(&self, button: Button, count: u32, modifiers: Vec<Key>) -> Result<(), Error> {
         self.run(move |e| {
+            restart_click_count(e)?;
             with_held(e, &modifiers, |e| {
                 for i in 0..count {
                     if i > 0 {
@@ -136,13 +137,20 @@ impl Input {
     }
 
     pub async fn button(&self, button: Button, direction: Direction) -> Result<(), Error> {
-        self.run(move |e| e.button(button, direction).map_err(input_err)).await
+        self.run(move |e| {
+            if direction != Direction::Release {
+                restart_click_count(e)?;
+            }
+            e.button(button, direction).map_err(input_err)
+        })
+        .await
     }
 
     /// Press at `from`, glide to `to` in small steps (many apps ignore a
     /// single jump), release.
     pub async fn drag(&self, from: (i32, i32), to: (i32, i32)) -> Result<(), Error> {
         self.run(move |e| {
+            restart_click_count(e)?;
             move_settled(e, from.0, from.1)?;
             e.button(Button::Left, Direction::Press).map_err(input_err)?;
             let result = (|| {
@@ -308,6 +316,23 @@ fn settle(e: &mut Enigo, x: i32, y: i32) -> Result<(), Error> {
         }
         thread::sleep(POLL);
     }
+}
+
+/// On macOS, each press says whether it is a click, a double-click and so on.
+/// enigo counts any press soon after the last one, even in another place or from
+/// another action, so two quick clicks on two buttons arrive as a double-click
+/// on the second. Only a new handle starts from one again.
+#[cfg(target_os = "macos")]
+fn restart_click_count(e: &mut Enigo) -> Result<(), Error> {
+    let settings = Settings { open_prompt_to_get_permissions: false, ..Settings::default() };
+    *e = Enigo::new(&settings).map_err(start_error)?;
+    Ok(())
+}
+
+/// Elsewhere, apps do the counting, by time and place.
+#[cfg(not(target_os = "macos"))]
+fn restart_click_count(_: &mut Enigo) -> Result<(), Error> {
+    Ok(())
 }
 
 /// Press `keys` in order, run `f`, then release them in reverse order. Keys

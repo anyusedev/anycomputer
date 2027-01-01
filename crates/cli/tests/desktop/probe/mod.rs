@@ -12,8 +12,16 @@ mod macos;
 pub use macos::{Probe, run};
 
 /// Size of the probe window, in the logical coordinates of the screen.
-pub const WIDTH: i32 = 240;
+pub const WIDTH: i32 = 200;
 pub const HEIGHT: i32 = 160;
+
+/// Where to put the window on a screen of this size: in the bottom right, where
+/// a wrong scale factor misses by the most, and clear of windows that open in
+/// the middle, such as the app's.
+fn place((width, height): (i32, i32)) -> (i32, i32) {
+    const MARGIN: i32 = 8;
+    (width - WIDTH - MARGIN, height - HEIGHT - MARGIN)
+}
 
 /// What the window shows: one color per quarter (red, green / blue, white).
 pub const COLORS: [[(u8, u8, u8); 2]; 2] = [[(255, 0, 0), (0, 255, 0)], [(0, 0, 255), (255, 255, 255)]];

@@ -11,7 +11,7 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 use xkeysym::Keysym;
 
-use super::{Button, COLORS, Event, HEIGHT, Mods, Scroll, WIDTH};
+use super::{Button, COLORS, Event, HEIGHT, Mods, Scroll, WIDTH, place};
 
 /// What toolkits use to tell a double-click from two clicks.
 const MULTI_CLICK_MS: u32 = 400;
@@ -45,8 +45,7 @@ impl Probe {
         let (conn, screen) = x11rb::connect(None).expect("an X display");
         let screen = conn.setup().roots[screen].clone();
         let size = (i32::from(screen.width_in_pixels), i32::from(screen.height_in_pixels));
-        // Towards the bottom right, where a wrong scale factor misses by the most.
-        let origin = (size.0 * 3 / 4 - WIDTH / 2, size.1 * 3 / 4 - HEIGHT / 2);
+        let origin = place(size);
         let window = conn.generate_id().unwrap();
         let events = EventMask::EXPOSURE
             | EventMask::BUTTON_PRESS
