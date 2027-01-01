@@ -1,4 +1,4 @@
-//! The MCP layer: offers a [`Computer`](anycomputer_platform::Computer) to
+//! The MCP layer: offers a [`Computer`](anycomputer_protocol::Computer) to
 //! agents as MCP tools. It only translates between the two; what an action
 //! does, and whether it is allowed, is up to the computer.
 //!

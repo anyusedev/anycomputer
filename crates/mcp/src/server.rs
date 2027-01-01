@@ -6,7 +6,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anycomputer_platform::{Action, Button, Computer, Output, ScrollDirection};
+use anycomputer_protocol::Computer;
+use anycomputer_protocol::v1::perform_request::Action;
+use anycomputer_protocol::v1::perform_response::Result as Outcome;
+use anycomputer_protocol::v1::{
+    Button, Click, CursorPosition, GetCursorPosition, HoldKeys, LeftDrag, LeftMouseDown, LeftMouseUp, MouseMove, Point,
+    PressKeys, Region, Screenshot, Scroll, ScrollDirection, TypeText, Zoom,
+};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use rmcp::handler::server::wrapper::Parameters;
@@ -128,31 +134,37 @@ impl ComputerUseServer {
     }
 
     async fn perform(&self, action: Action) -> ToolResult {
-        let is_screenshot = action == Action::Screenshot;
-        match self.computer.perform(action).await {
-            Ok(Output::Done) => ok(),
-            Ok(Output::Image(image)) => {
-                let mut content = vec![ContentBlock::image(STANDARD.encode(&image.png), "image/png")];
+        let is_screenshot = matches!(action, Action::Screenshot(_));
+        match self.computer.perform(action.into()).await.result {
+            Some(Outcome::Done(_)) => ok(),
+            Some(Outcome::Image(image)) => {
+                let mut content = vec![ContentBlock::image(STANDARD.encode(&image.data), image.mime_type)];
                 // Not for zoomed images: coordinates never refer to those.
                 if is_screenshot {
                     content.push(ContentBlock::text(format!("Screenshot is {}x{} pixels.", image.width, image.height)));
                 }
                 Ok(CallToolResult::success(content))
             }
-            Ok(Output::Position(position)) => {
-                let text = match position {
-                    Some([x, y]) => format!("[{x}, {y}]"),
+            Some(Outcome::CursorPosition(CursorPosition { point })) => {
+                let text = match point {
+                    Some(Point { x, y }) => format!("[{x}, {y}]"),
                     None => "The pointer is on another display.".to_string(),
                 };
                 Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
             }
-            Err(e) => failed(e.to_string()),
+            Some(Outcome::Error(e)) => failed(e.message),
+            None => failed("the computer gave an answer that this server doesn't know; the server may need an update"),
         }
     }
 
     async fn click(&self, button: Button, count: u32, args: ClickArgs) -> ToolResult {
-        self.perform(Action::Click { button, count, at: args.coordinate, modifiers: args.text }).await
+        let (at, modifiers) = (args.coordinate.map(point), args.text.unwrap_or_default());
+        self.perform(Action::Click(Click { button: button.into(), count, at, modifiers })).await
     }
+}
+
+fn point([x, y]: [i32; 2]) -> Point {
+    Point { x, y }
 }
 
 #[tool_router]
@@ -162,7 +174,7 @@ impl ComputerUseServer {
         description = "Take a screenshot of the screen. All coordinates you send are pixels in this image."
     )]
     async fn screenshot(&self, Parameters(_): Parameters<NoArgs>) -> ToolResult {
-        self.perform(Action::Screenshot).await
+        self.perform(Action::Screenshot(Screenshot {})).await
     }
 
     #[tool(
@@ -171,7 +183,8 @@ impl ComputerUseServer {
         region is [x1, y1, x2, y2] in screenshot pixels; later actions still use full-screenshot coordinates."
     )]
     async fn zoom(&self, Parameters(args): Parameters<ZoomArgs>) -> ToolResult {
-        self.perform(Action::Zoom { region: args.region }).await
+        let [left, top, right, bottom] = args.region;
+        self.perform(Action::Zoom(Zoom { region: Some(Region { left, top, right, bottom }) })).await
     }
 
     #[tool(
@@ -207,7 +220,7 @@ impl ComputerUseServer {
 
     #[tool(name = "computer_mouse_move", description = "Move the pointer to [x, y] without clicking.")]
     async fn mouse_move(&self, Parameters(args): Parameters<CoordinateArgs>) -> ToolResult {
-        self.perform(Action::MouseMove { to: args.coordinate }).await
+        self.perform(Action::MouseMove(MouseMove { to: Some(point(args.coordinate)) })).await
     }
 
     #[tool(
@@ -215,7 +228,8 @@ impl ComputerUseServer {
         description = "Press the left button at start_coordinate (or the pointer), drag to coordinate, release."
     )]
     async fn left_click_drag(&self, Parameters(args): Parameters<DragArgs>) -> ToolResult {
-        self.perform(Action::Drag { from: args.start_coordinate, to: args.coordinate }).await
+        let (from, to) = (args.start_coordinate.map(point), Some(point(args.coordinate)));
+        self.perform(Action::LeftDrag(LeftDrag { from, to })).await
     }
 
     #[tool(
@@ -223,12 +237,12 @@ impl ComputerUseServer {
         description = "Press and hold the left mouse button at [x, y] (or the pointer). Pair with left_mouse_up."
     )]
     async fn left_mouse_down(&self, Parameters(args): Parameters<OptionalCoordinateArgs>) -> ToolResult {
-        self.perform(Action::MouseDown { at: args.coordinate }).await
+        self.perform(Action::LeftMouseDown(LeftMouseDown { at: args.coordinate.map(point) })).await
     }
 
     #[tool(name = "computer_left_mouse_up", description = "Release the left mouse button at [x, y] (or the pointer).")]
     async fn left_mouse_up(&self, Parameters(args): Parameters<OptionalCoordinateArgs>) -> ToolResult {
-        self.perform(Action::MouseUp { at: args.coordinate }).await
+        self.perform(Action::LeftMouseUp(LeftMouseUp { at: args.coordinate.map(point) })).await
     }
 
     #[tool(
@@ -242,13 +256,14 @@ impl ComputerUseServer {
             ScrollDir::Left => ScrollDirection::Left,
             ScrollDir::Right => ScrollDirection::Right,
         };
-        let (amount, at, modifiers) = (args.scroll_amount, args.coordinate, args.text);
-        self.perform(Action::Scroll { direction, amount, at, modifiers }).await
+        let (at, modifiers) = (args.coordinate.map(point), args.text.unwrap_or_default());
+        self.perform(Action::Scroll(Scroll { direction: direction.into(), amount: args.scroll_amount, at, modifiers }))
+            .await
     }
 
     #[tool(name = "computer_type", description = "Type text at the keyboard focus.")]
     async fn type_text(&self, Parameters(args): Parameters<TypeArgs>) -> ToolResult {
-        self.perform(Action::Type { text: args.text }).await
+        self.perform(Action::TypeText(TypeText { text: args.text })).await
     }
 
     #[tool(
@@ -257,7 +272,7 @@ impl ComputerUseServer {
         Space-separate several to press them in order. On macOS, cmd/super is Command; on Windows it is the Windows key; on Linux it is Super."
     )]
     async fn key(&self, Parameters(args): Parameters<KeyArgs>) -> ToolResult {
-        self.perform(Action::Key { keys: args.text }).await
+        self.perform(Action::PressKeys(PressKeys { keys: args.text })).await
     }
 
     #[tool(
@@ -265,7 +280,7 @@ impl ComputerUseServer {
         description = "Hold a key or chord down for duration seconds (max 10), then release it."
     )]
     async fn hold_key(&self, Parameters(args): Parameters<HoldKeyArgs>) -> ToolResult {
-        self.perform(Action::HoldKey { keys: args.text, seconds: args.duration }).await
+        self.perform(Action::HoldKeys(HoldKeys { keys: args.text, seconds: args.duration })).await
     }
 
     /// Waiting needs nothing from the computer, so it happens here.
@@ -280,7 +295,7 @@ impl ComputerUseServer {
 
     #[tool(name = "computer_cursor_position", description = "Get the pointer position as [x, y] in screenshot pixels.")]
     async fn cursor_position(&self, Parameters(_): Parameters<NoArgs>) -> ToolResult {
-        self.perform(Action::CursorPosition).await
+        self.perform(Action::GetCursorPosition(GetCursorPosition {})).await
     }
 }
 
@@ -297,7 +312,12 @@ impl ServerHandler for ComputerUseServer {}
 mod tests {
     use std::sync::Mutex;
 
-    use anycomputer_platform::{Error, Image};
+    use anycomputer_protocol::v1::error::Code;
+    use anycomputer_protocol::v1::{
+        Call, Done, Error, FromComputer, Image, PerformRequest, PerformResponse, Reply, ToComputer, from_computer,
+        to_computer,
+    };
+    use prost::Message;
     use rmcp::ServiceExt;
     use rmcp::model::CallToolRequestParams;
     use serde_json::{Value, json};
@@ -306,73 +326,124 @@ mod tests {
 
     /// A computer that notes what it is asked to do, and gives a set answer.
     struct FakeComputer {
-        asked: Mutex<Vec<Action>>,
-        answer: Result<Output, Error>,
+        asked: Mutex<Vec<PerformRequest>>,
+        answer: PerformResponse,
     }
 
     #[async_trait::async_trait]
     impl Computer for FakeComputer {
-        async fn perform(&self, action: Action) -> Result<Output, Error> {
-            self.asked.lock().unwrap().push(action);
+        async fn perform(&self, request: PerformRequest) -> PerformResponse {
+            self.asked.lock().unwrap().push(request);
             self.answer.clone()
         }
     }
 
-    /// Call one tool as an MCP client would. Returns what the computer was
-    /// asked to do, and the tool result.
-    async fn call(answer: Result<Output, Error>, tool: &'static str, arguments: Value) -> (Vec<Action>, Value) {
-        let computer = Arc::new(FakeComputer { asked: Mutex::default(), answer });
+    /// A computer at the other end of a link: everything to and from it passes
+    /// through the bytes that would be sent.
+    struct Remote(Arc<FakeComputer>);
+
+    #[async_trait::async_trait]
+    impl Computer for Remote {
+        async fn perform(&self, request: PerformRequest) -> PerformResponse {
+            let call = to_computer::Message::Call(Call { id: 7, request: Some(request) });
+            let sent = ToComputer { message: Some(call) }.encode_to_vec();
+
+            let Some(to_computer::Message::Call(call)) = ToComputer::decode(sent.as_slice()).unwrap().message else {
+                panic!("not a call")
+            };
+            let response = self.0.perform(call.request.unwrap()).await;
+            let reply = from_computer::Message::Reply(Reply { id: call.id, response: Some(response) });
+            let sent = FromComputer { message: Some(reply) }.encode_to_vec();
+
+            let Some(from_computer::Message::Reply(reply)) = FromComputer::decode(sent.as_slice()).unwrap().message
+            else {
+                panic!("not a reply")
+            };
+            assert_eq!(reply.id, 7);
+            reply.response.unwrap()
+        }
+    }
+
+    /// Call one tool as an MCP client would, on a computer in this process and
+    /// on a remote one. Checks that there is no difference, and returns what
+    /// the computer was asked to do, and the tool result.
+    async fn call(answer: impl Into<PerformResponse>, tool: &'static str, arguments: Value) -> (Vec<Action>, Value) {
+        let answer = answer.into();
+        let fake = || Arc::new(FakeComputer { asked: Mutex::default(), answer: answer.clone() });
+        let (local, remote) = (fake(), fake());
+        let local_result = call_on(local.clone(), tool, &arguments).await;
+        let remote_result = call_on(Arc::new(Remote(remote.clone())), tool, &arguments).await;
+        let asked = local.asked.lock().unwrap().clone();
+        assert_eq!(asked, *remote.asked.lock().unwrap(), "{tool}");
+        assert_eq!(local_result, remote_result, "{tool}");
+        (asked.into_iter().map(|request| request.action.unwrap()).collect(), local_result)
+    }
+
+    async fn call_on(computer: Arc<dyn Computer>, tool: &'static str, arguments: &Value) -> Value {
         let (client_io, server_io) = tokio::io::duplex(4096);
-        let server = ComputerUseServer::new(computer.clone());
+        let server = ComputerUseServer::new(computer);
         tokio::spawn(async move { server.serve(server_io).await.unwrap().waiting().await });
         let client = ().serve(client_io).await.unwrap();
         let params = CallToolRequestParams::new(tool).with_arguments(arguments.as_object().unwrap().clone());
-        let result = serde_json::to_value(client.call_tool(params).await.unwrap()).unwrap();
-        let asked = computer.asked.lock().unwrap().clone();
-        (asked, result)
+        serde_json::to_value(client.call_tool(params).await.unwrap()).unwrap()
+    }
+
+    fn done() -> Outcome {
+        Outcome::Done(Done {})
+    }
+
+    fn paused() -> Outcome {
+        Outcome::Error(Error { code: Code::Paused.into(), message: "paused by the user".into() })
     }
 
     #[tokio::test]
     async fn tools_become_actions() {
-        let click = |button, count| Action::Click { button, count, at: Some([1, 2]), modifiers: Some("shift".into()) };
+        let at = Some(Point { x: 1, y: 2 });
+        let click = |button: Button, count| {
+            Action::Click(Click { button: button.into(), count, at, modifiers: "shift".into() })
+        };
         let click_args = json!({"coordinate": [1, 2], "text": "shift"});
         let cases = [
-            ("computer_screenshot", json!({}), Action::Screenshot),
-            ("computer_zoom", json!({"region": [1, 2, 3, 4]}), Action::Zoom { region: [1, 2, 3, 4] }),
+            ("computer_screenshot", json!({}), Action::Screenshot(Screenshot {})),
+            (
+                "computer_zoom",
+                json!({"region": [1, 2, 3, 4]}),
+                Action::Zoom(Zoom { region: Some(Region { left: 1, top: 2, right: 3, bottom: 4 }) }),
+            ),
             ("computer_left_click", click_args.clone(), click(Button::Left, 1)),
             ("computer_right_click", click_args.clone(), click(Button::Right, 1)),
             ("computer_middle_click", click_args.clone(), click(Button::Middle, 1)),
             ("computer_double_click", click_args.clone(), click(Button::Left, 2)),
             ("computer_triple_click", click_args, click(Button::Left, 3)),
-            ("computer_mouse_move", json!({"coordinate": [1, 2]}), Action::MouseMove { to: [1, 2] }),
+            ("computer_mouse_move", json!({"coordinate": [1, 2]}), Action::MouseMove(MouseMove { to: at })),
             (
                 "computer_left_click_drag",
                 json!({"start_coordinate": [1, 2], "coordinate": [3, 4]}),
-                Action::Drag { from: Some([1, 2]), to: [3, 4] },
+                Action::LeftDrag(LeftDrag { from: at, to: Some(Point { x: 3, y: 4 }) }),
             ),
-            ("computer_left_mouse_down", json!({"coordinate": [1, 2]}), Action::MouseDown { at: Some([1, 2]) }),
-            ("computer_left_mouse_up", json!({}), Action::MouseUp { at: None }),
+            ("computer_left_mouse_down", json!({"coordinate": [1, 2]}), Action::LeftMouseDown(LeftMouseDown { at })),
+            ("computer_left_mouse_up", json!({}), Action::LeftMouseUp(LeftMouseUp { at: None })),
             (
                 "computer_scroll",
                 json!({"scroll_direction": "left", "scroll_amount": 5, "text": "ctrl"}),
-                Action::Scroll {
-                    direction: ScrollDirection::Left,
+                Action::Scroll(Scroll {
+                    direction: ScrollDirection::Left.into(),
                     amount: 5,
                     at: None,
-                    modifiers: Some("ctrl".into()),
-                },
+                    modifiers: "ctrl".into(),
+                }),
             ),
-            ("computer_type", json!({"text": "hi"}), Action::Type { text: "hi".into() }),
-            ("computer_key", json!({"text": "ctrl+s"}), Action::Key { keys: "ctrl+s".into() }),
+            ("computer_type", json!({"text": "hi"}), Action::TypeText(TypeText { text: "hi".into() })),
+            ("computer_key", json!({"text": "ctrl+s"}), Action::PressKeys(PressKeys { keys: "ctrl+s".into() })),
             (
                 "computer_hold_key",
                 json!({"text": "shift", "duration": 1.5}),
-                Action::HoldKey { keys: "shift".into(), seconds: 1.5 },
+                Action::HoldKeys(HoldKeys { keys: "shift".into(), seconds: 1.5 }),
             ),
-            ("computer_cursor_position", json!({}), Action::CursorPosition),
+            ("computer_cursor_position", json!({}), Action::GetCursorPosition(GetCursorPosition {})),
         ];
         for (tool, arguments, expected) in cases {
-            let (asked, result) = call(Ok(Output::Done), tool, arguments).await;
+            let (asked, result) = call(done(), tool, arguments).await;
             assert_eq!(asked, [expected], "{tool}");
             assert_eq!(result["content"][0]["text"], "OK", "{tool}");
         }
@@ -380,34 +451,41 @@ mod tests {
 
     #[tokio::test]
     async fn outputs_become_content() {
-        let image = Output::Image(Image { png: b"png".to_vec(), width: 20, height: 10 });
-        let (_, shot) = call(Ok(image.clone()), "computer_screenshot", json!({})).await;
+        let image =
+            Outcome::Image(Image { data: b"png".to_vec(), mime_type: "image/png".into(), width: 20, height: 10 });
+        let (_, shot) = call(image.clone(), "computer_screenshot", json!({})).await;
         assert_eq!(
             (&shot["content"][0]["data"], &shot["content"][0]["mimeType"]),
             (&json!("cG5n"), &json!("image/png"))
         );
         assert_eq!(shot["content"][1]["text"], "Screenshot is 20x10 pixels.");
 
-        let (_, zoomed) = call(Ok(image), "computer_zoom", json!({"region": [0, 0, 1, 1]})).await;
+        let (_, zoomed) = call(image, "computer_zoom", json!({"region": [0, 0, 1, 1]})).await;
         assert_eq!(zoomed["content"].as_array().unwrap().len(), 1);
 
-        let (_, at) = call(Ok(Output::Position(Some([7, 8]))), "computer_cursor_position", json!({})).await;
-        assert_eq!(at["content"][0]["text"], "[7, 8]");
+        for (point, text) in [(Some(Point { x: 0, y: 8 }), "[0, 8]"), (None, "The pointer is on another display.")] {
+            let position = Outcome::CursorPosition(CursorPosition { point });
+            let (_, at) = call(position, "computer_cursor_position", json!({})).await;
+            assert_eq!(at["content"][0]["text"], text);
+        }
     }
 
     #[tokio::test]
     async fn failures_become_tool_errors() {
-        let (_, result) = call(Err(Error::Paused), "computer_left_click", json!({})).await;
+        let (_, result) = call(paused(), "computer_left_click", json!({})).await;
         assert_eq!(result["isError"], true);
-        assert_eq!(result["content"][0]["text"], Error::Paused.to_string());
+        assert_eq!(result["content"][0]["text"], "paused by the user");
+        // A kind of result that was added to the protocol later.
+        let (_, result) = call(PerformResponse { result: None }, "computer_left_click", json!({})).await;
+        assert_eq!(result["isError"], true);
     }
 
     #[tokio::test]
     async fn waiting_does_not_involve_the_computer() {
-        let (asked, result) = call(Err(Error::Paused), "computer_wait", json!({"duration": 0})).await;
+        let (asked, result) = call(paused(), "computer_wait", json!({"duration": 0})).await;
         assert!(asked.is_empty());
         assert_eq!(result["content"][0]["text"], "OK");
-        let (_, result) = call(Ok(Output::Done), "computer_wait", json!({"duration": 31})).await;
+        let (_, result) = call(done(), "computer_wait", json!({"duration": 31})).await;
         assert_eq!(result["isError"], true);
     }
 }

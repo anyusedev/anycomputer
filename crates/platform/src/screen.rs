@@ -17,13 +17,14 @@
 use std::io::Cursor;
 use std::sync::Mutex;
 
+use anycomputer_protocol::v1::Image;
 use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
 use image::imageops::{self, FilterType};
 use image::{ImageEncoder, RgbaImage};
 use xcap::Monitor;
 
+use crate::Error;
 use crate::os::{Current, Os};
-use crate::{Error, Image};
 
 /// Largest screenshot we send to the model, in pixels. Larger screens are
 /// downscaled to fit (keeping aspect ratio); smaller ones are sent as-is.
@@ -214,7 +215,7 @@ fn encode(img: &RgbaImage) -> Result<Image, Error> {
     PngEncoder::new_with_quality(Cursor::new(&mut png), CompressionType::Fast, PngFilter::Adaptive)
         .write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgba8)
         .map_err(|e| Error::Capture(format!("png encode: {e}")))?;
-    Ok(Image { png, width: img.width(), height: img.height() })
+    Ok(Image { data: png, mime_type: "image/png".into(), width: img.width(), height: img.height() })
 }
 
 #[cfg(test)]

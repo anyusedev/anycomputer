@@ -1,0 +1,51 @@
+// How calls to ComputerService travel between two machines.
+//
+// They need a channel that delivers whole messages, in order, and that keeps
+// them secret and unaltered. Each end knows who the other one is from the
+// channel, never from a message. How the channel does that, and which end opens
+// it, makes no difference here. The channel also settles the version: both ends
+// speak the one in this package, "anycomputer/1", or they don't connect.
+//
+// The caller sends ToComputer messages and the computer sends FromComputer
+// messages. Each end ignores a message of a kind it doesn't know.
+//
+// When the channel closes:
+//
+// - Every call without a reply has failed with CODE_OUTCOME_UNKNOWN. The caller
+//   must not repeat it by itself, as a click that happens twice can do harm.
+// - The computer releases the mouse button if a call left it down, and drops
+//   the replies it could not send.
+//
+// A message is at most 32 MiB. The receiver checks that before decoding it. If
+// a reply would be larger, the computer sends an error instead.
+
+syntax = "proto3";
+
+package anycomputer.v1;
+
+import "anycomputer/v1/computer.proto";
+
+message ToComputer {
+  oneof message {
+    Call call = 1;
+  }
+}
+
+message FromComputer {
+  oneof message {
+    Reply reply = 1;
+  }
+}
+
+message Call {
+  // Picked by the caller. Not used before on this channel.
+  uint64 id = 1;
+  PerformRequest request = 2;
+}
+
+// Every call gets one reply.
+message Reply {
+  // The id of the call that this answers.
+  uint64 id = 1;
+  PerformResponse response = 2;
+}
