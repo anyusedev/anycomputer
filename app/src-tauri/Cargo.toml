@@ -11,7 +11,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 anyhow.workspace = true
 anycomputer-mcp.workspace = true
-anycomputer-platform.workspace = true
+anycomputer-platform = { workspace = true, features = ["local"] }
 serde.workspace = true
 tauri = { version = "2.12", features = ["tray-icon", "image-png", "unstable"] }
 tauri-plugin-global-shortcut = "2"

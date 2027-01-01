@@ -21,7 +21,8 @@ your own agent.
 The MCP layer reaches the computer only through the `Computer` trait in
 `crates/platform`: it sends an `Action` (e.g. a click at a screenshot pixel)
 and gets an `Output` or an `Error` back. These are plain data, so a later
-relay can implement the same trait by passing them over a connection. The
+relay can implement the same trait by passing them over a connection. The MCP
+layer builds without the system libraries for capture and input. The
 safety checks below are in the platform layer, on the computer being
 controlled, so a relay can't skip them. What differs between systems is in
 `crates/platform/src/os`, one file per OS.

@@ -12,6 +12,10 @@ use crate::os::{Current, Os};
 use crate::screen::{DisplaySelector, Screen, ScreenshotBounds};
 use crate::{Action, Computer, Error, Output, Point};
 
+const MAX_CLICKS: u32 = 3;
+const MAX_SCROLL: u32 = 50;
+const MAX_HOLD_SECS: f64 = 10.0;
+
 /// Lets the embedding app veto actions, e.g. so an agent can't operate the
 /// app's own window (and with it the pause button or the token).
 pub trait ActionGuard: Send + Sync {
@@ -100,7 +104,7 @@ impl LocalComputer {
     /// Carry out an action that the controller has admitted.
     async fn run(&self, action: Action) -> Result<Output, Error> {
         Current::check_desktop()?;
-        action.check_limits()?;
+        check_limits(&action)?;
         match action {
             Action::Screenshot => return Ok(Output::Image(self.screen.screenshot()?)),
             Action::Zoom { region } => return Ok(Output::Image(self.screen.zoom(region)?)),
@@ -180,5 +184,47 @@ fn parse_modifiers(modifiers: &Option<String>) -> Result<Vec<Key>, Error> {
     match modifiers.as_deref().map(str::trim) {
         None | Some("") => Ok(vec![]),
         Some(s) => Ok(keys::parse_chord(s)?.keys),
+    }
+}
+
+/// Check the limits given on each action.
+fn check_limits(action: &Action) -> Result<(), Error> {
+    let problem = match action {
+        Action::Click { count, .. } if !(1..=MAX_CLICKS).contains(count) => {
+            format!("the click count must be 1-{MAX_CLICKS}")
+        }
+        Action::Scroll { amount, .. } if !(1..=MAX_SCROLL).contains(amount) => {
+            format!("scroll_amount must be 1-{MAX_SCROLL}")
+        }
+        Action::HoldKey { seconds, .. } if !(0.0..=MAX_HOLD_SECS).contains(seconds) => {
+            format!("duration must be 0-{MAX_HOLD_SECS} seconds")
+        }
+        _ => return Ok(()),
+    };
+    Err(Error::InvalidArgument(problem))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Button, ScrollDirection};
+
+    fn click(count: u32) -> Action {
+        Action::Click { button: Button::Left, count, at: None, modifiers: None }
+    }
+
+    fn scroll(amount: u32) -> Action {
+        Action::Scroll { direction: ScrollDirection::Up, amount, at: None, modifiers: None }
+    }
+
+    #[test]
+    fn checks_limits() {
+        let hold = |seconds| Action::HoldKey { keys: "shift".into(), seconds };
+        for ok in [click(3), scroll(1), scroll(50), hold(0.0), hold(10.0)] {
+            assert_eq!(check_limits(&ok), Ok(()), "{ok:?}");
+        }
+        for bad in [click(0), click(4), scroll(0), scroll(51), hold(-1.0), hold(f64::NAN)] {
+            assert!(matches!(check_limits(&bad), Err(Error::InvalidArgument(_))), "{bad:?}");
+        }
     }
 }

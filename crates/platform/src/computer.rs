@@ -17,7 +17,7 @@ pub trait Computer: Send + Sync {
 /// one is optional, leaving it out means "where the pointer is".
 ///
 /// Keys and modifiers are xdotool-style strings, e.g. "ctrl+s".
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Action {
     Screenshot,
     /// View `[x1, y1, x2, y2]` at full resolution.
@@ -118,16 +118,6 @@ pub enum Error {
     Input(String),
 }
 
-impl Error {
-    pub(crate) fn capture(e: impl std::fmt::Display) -> Self {
-        Error::Capture(e.to_string())
-    }
-}
-
-const MAX_CLICKS: u32 = 3;
-const MAX_SCROLL: u32 = 50;
-const MAX_HOLD_SECS: f64 = 10.0;
-
 impl Action {
     /// Name for the audit log.
     pub fn name(&self) -> &'static str {
@@ -170,22 +160,12 @@ impl Action {
             Action::HoldKey { keys, seconds } => format!("{keys} for {seconds}s"),
         }
     }
+}
 
-    /// Check the limits given on each action.
-    pub(crate) fn check_limits(&self) -> Result<(), Error> {
-        let problem = match self {
-            Action::Click { count, .. } if !(1..=MAX_CLICKS).contains(count) => {
-                format!("the click count must be 1-{MAX_CLICKS}")
-            }
-            Action::Scroll { amount, .. } if !(1..=MAX_SCROLL).contains(amount) => {
-                format!("scroll_amount must be 1-{MAX_SCROLL}")
-            }
-            Action::HoldKey { seconds, .. } if !(0.0..=MAX_HOLD_SECS).contains(seconds) => {
-                format!("duration must be 0-{MAX_HOLD_SECS} seconds")
-            }
-            _ => return Ok(()),
-        };
-        Err(Error::InvalidArgument(problem))
+/// As in the audit log, so that typed text can't end up in other logs either.
+impl std::fmt::Debug for Action {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}({})", self.name(), self.detail())
     }
 }
 
@@ -223,17 +203,8 @@ mod tests {
         assert_eq!(describe(scroll(3)), ("scroll", "up x3 at pointer".into()));
         assert_eq!(describe(Action::Drag { from: None, to: [1, 2] }).1, "at pointer to (1, 2)");
         // The text itself stays out of the log.
-        assert_eq!(describe(Action::Type { text: "pässword".into() }), ("type", "8 chars".into()));
-    }
-
-    #[test]
-    fn checks_limits() {
-        let hold = |seconds| Action::HoldKey { keys: "shift".into(), seconds };
-        for ok in [click(Button::Left, 3), scroll(1), scroll(50), hold(0.0), hold(10.0)] {
-            assert_eq!(ok.check_limits(), Ok(()), "{ok:?}");
-        }
-        for bad in [click(Button::Left, 0), click(Button::Left, 4), scroll(0), scroll(51), hold(-1.0), hold(f64::NAN)] {
-            assert!(matches!(bad.check_limits(), Err(Error::InvalidArgument(_))), "{bad:?}");
-        }
+        let typing = Action::Type { text: "pässword".into() };
+        assert_eq!(format!("{typing:?}"), "type(8 chars)");
+        assert_eq!(describe(typing), ("type", "8 chars".into()));
     }
 }

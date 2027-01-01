@@ -5,21 +5,26 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["local"]
+# Control the computer this runs on. Without it, only the `Computer` API is left.
+local = ["dep:dispatch2", "dep:enigo", "dep:image", "dep:serde", "dep:tokio", "dep:tracing", "dep:windows", "dep:xcap"]
+
 [dependencies]
 async-trait.workspace = true
-enigo.workspace = true
-image.workspace = true
-serde.workspace = true
+enigo = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 thiserror.workspace = true
-tokio.workspace = true
-tracing.workspace = true
-xcap.workspace = true
+tokio = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+xcap = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-dispatch2 = "0.3"
+dispatch2 = { version = "0.3", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.62", optional = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Security",

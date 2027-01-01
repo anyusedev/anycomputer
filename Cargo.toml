@@ -25,4 +25,4 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 xcap = "0.9"
 anycomputer-mcp = { path = "crates/mcp" }
-anycomputer-platform = { path = "crates/platform" }
+anycomputer-platform = { path = "crates/platform", default-features = false }

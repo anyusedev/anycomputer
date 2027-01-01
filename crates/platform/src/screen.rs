@@ -40,6 +40,12 @@ impl Default for ScreenshotBounds {
     }
 }
 
+impl Error {
+    pub(crate) fn capture(e: impl std::fmt::Display) -> Self {
+        Error::Capture(e.to_string())
+    }
+}
+
 /// Geometry of the target display, and how screenshot coordinates map onto it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScreenMap {
