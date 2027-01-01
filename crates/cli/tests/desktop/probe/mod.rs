@@ -15,7 +15,7 @@ pub use macos::{Probe, run};
 pub const WIDTH: i32 = 200;
 pub const HEIGHT: i32 = 160;
 
-/// Where to put the window on a screen of this size: in the bottom right, where
+/// Where to put the window in an area of this size: in the bottom right, where
 /// a wrong scale factor misses by the most, and clear of windows that open in
 /// the middle, such as the app's.
 fn place((width, height): (i32, i32)) -> (i32, i32) {

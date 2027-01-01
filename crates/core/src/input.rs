@@ -4,9 +4,10 @@
 //! thread owns the handle and runs jobs sent to it. All coordinates here are
 //! global logical coordinates (see `screen.rs`).
 
-use std::sync::{Mutex, mpsc};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(not(windows))]
 use enigo::Coordinate;
@@ -16,7 +17,7 @@ use tokio::sync::oneshot;
 use crate::Error;
 use crate::keys::Chord;
 
-type Job = Box<dyn FnOnce(&mut Enigo) -> Result<(), Error> + Send>;
+type Job = Box<dyn FnOnce(&mut Enigo, &Stop) -> Result<(), Error> + Send>;
 type JobSender = mpsc::Sender<(Job, oneshot::Sender<Result<(), Error>>)>;
 
 /// Handle to the input thread. The thread is started on first use, and
@@ -26,6 +27,35 @@ type JobSender = mpsc::Sender<(Job, oneshot::Sender<Result<(), Error>>)>;
 #[derive(Default)]
 pub struct Input {
     state: Mutex<Starter>,
+    stop: Arc<Stop>,
+}
+
+/// Set when the server is stopping. Actions that take a while check it as they
+/// go, so that stopping the server also stops the agent's input.
+#[derive(Default)]
+struct Stop(AtomicBool);
+
+impl Stop {
+    fn check(&self) -> Result<(), Error> {
+        if self.0.load(Ordering::SeqCst) {
+            return Err(Error::Input("the server is stopping".into()));
+        }
+        Ok(())
+    }
+
+    /// Sleep, but wake up and fail if the server stops.
+    fn sleep(&self, duration: Duration) -> Result<(), Error> {
+        const POLL: Duration = Duration::from_millis(20);
+        let start = Instant::now();
+        loop {
+            self.check()?;
+            let left = duration.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                return Ok(());
+            }
+            thread::sleep(left.min(POLL));
+        }
+    }
 }
 
 #[derive(Default)]
@@ -50,6 +80,7 @@ impl Input {
     /// Accessibility permission is not granted).
     fn sender(&self) -> Result<JobSender, Error> {
         let mut state = self.state.lock().unwrap();
+        self.stop.check()?;
         if let Some(tx) = &state.tx {
             return Ok(tx.clone());
         }
@@ -62,6 +93,7 @@ impl Input {
         }
         let (tx, rx) = mpsc::channel::<(Job, oneshot::Sender<Result<(), Error>>)>();
         let (ready_tx, ready_rx) = mpsc::channel();
+        let stop = self.stop.clone();
         let thread = thread::Builder::new()
             .name("input".into())
             .spawn(move || {
@@ -77,7 +109,7 @@ impl Input {
                     }
                 };
                 for (job, reply) in rx {
-                    let _ = reply.send(job(&mut enigo));
+                    let _ = reply.send(stop.check().and_then(|()| job(&mut enigo, &stop)));
                 }
             })
             .map_err(|e| Error::Input(e.to_string()))?;
@@ -87,11 +119,13 @@ impl Input {
         Ok(tx)
     }
 
-    /// Finish the current action and close the connection to the OS. On X11,
+    /// Cut the current action short, refuse any others, and close the
+    /// connection to the OS. Keys that are held are let go. On X11,
     /// enigo borrows unused keys for characters that the layout has no key for,
     /// and only gives them back here. If processes exit without this, the X
     /// server runs out of them, and then refuses new input connections.
     pub fn close(&self) {
+        self.stop.0.store(true, Ordering::SeqCst);
         let mut state = self.state.lock().unwrap();
         state.tx = None;
         if let Some(thread) = state.thread.take() {
@@ -99,7 +133,10 @@ impl Input {
         }
     }
 
-    async fn run(&self, job: impl FnOnce(&mut Enigo) -> Result<(), Error> + Send + 'static) -> Result<(), Error> {
+    async fn run(
+        &self,
+        job: impl FnOnce(&mut Enigo, &Stop) -> Result<(), Error> + Send + 'static,
+    ) -> Result<(), Error> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.sender()?.send((Box::new(job), reply_tx)).map_err(|_| Error::Input("input thread stopped".into()))?;
         reply_rx.await.map_err(|_| Error::Input("input thread stopped".into()))?
@@ -107,7 +144,7 @@ impl Input {
 
     pub async fn location(&self) -> Result<(i32, i32), Error> {
         let (tx, rx) = oneshot::channel();
-        self.run(move |e| {
+        self.run(move |e, _| {
             let _ = tx.send(e.location().map_err(input_err)?);
             Ok(())
         })
@@ -116,12 +153,12 @@ impl Input {
     }
 
     pub async fn move_to(&self, x: i32, y: i32) -> Result<(), Error> {
-        self.run(move |e| move_settled(e, x, y)).await
+        self.run(move |e, _| move_settled(e, x, y)).await
     }
 
     /// Click `count` times at the current position, with `modifiers` held.
     pub async fn click(&self, button: Button, count: u32, modifiers: Vec<Key>) -> Result<(), Error> {
-        self.run(move |e| {
+        self.run(move |e, _| {
             restart_click_count(e)?;
             with_held(e, &modifiers, |e| {
                 for i in 0..count {
@@ -137,7 +174,7 @@ impl Input {
     }
 
     pub async fn button(&self, button: Button, direction: Direction) -> Result<(), Error> {
-        self.run(move |e| {
+        self.run(move |e, _| {
             if direction != Direction::Release {
                 restart_click_count(e)?;
             }
@@ -149,14 +186,14 @@ impl Input {
     /// Press at `from`, glide to `to` in small steps (many apps ignore a
     /// single jump), release.
     pub async fn drag(&self, from: (i32, i32), to: (i32, i32)) -> Result<(), Error> {
-        self.run(move |e| {
+        self.run(move |e, stop| {
             restart_click_count(e)?;
             move_settled(e, from.0, from.1)?;
             e.button(Button::Left, Direction::Press).map_err(input_err)?;
             let result = (|| {
                 const STEPS: i32 = 12;
                 for i in 1..=STEPS {
-                    thread::sleep(Duration::from_millis(12));
+                    stop.sleep(Duration::from_millis(12))?;
                     let x = from.0 + (to.0 - from.0) * i / STEPS;
                     let y = from.1 + (to.1 - from.1) * i / STEPS;
                     move_pointer(e, x, y)?;
@@ -178,16 +215,16 @@ impl Input {
             ScrollDirection::Left => (-amount, Axis::Horizontal),
             ScrollDirection::Right => (amount, Axis::Horizontal),
         };
-        self.run(move |e| with_held(e, &modifiers, |e| e.scroll(len, axis).map_err(input_err))).await
+        self.run(move |e, _| with_held(e, &modifiers, |e| e.scroll(len, axis).map_err(input_err))).await
     }
 
     pub async fn type_text(&self, text: String) -> Result<(), Error> {
-        self.run(move |e| {
+        self.run(move |e, stop| {
             // Type in chunks so long strings don't overrun the event queue.
             let chars: Vec<char> = text.chars().collect();
             for chunk in chars.chunks(50) {
                 type_chunk(e, chunk)?;
-                thread::sleep(Duration::from_millis(10));
+                stop.sleep(Duration::from_millis(10))?;
             }
             Ok(())
         })
@@ -195,12 +232,12 @@ impl Input {
     }
 
     pub async fn press_chords(&self, chords: Vec<Chord>) -> Result<(), Error> {
-        self.run(move |e| {
+        self.run(move |e, stop| {
             for chord in chords {
                 // Pressing all keys in order and releasing in reverse is
                 // clicking the last one with the others held.
                 with_held(e, &chord.keys, |_| Ok(()))?;
-                thread::sleep(Duration::from_millis(15));
+                stop.sleep(Duration::from_millis(15))?;
             }
             Ok(())
         })
@@ -208,13 +245,7 @@ impl Input {
     }
 
     pub async fn hold_chord(&self, chord: Chord, duration: Duration) -> Result<(), Error> {
-        self.run(move |e| {
-            with_held(e, &chord.keys, |_| {
-                thread::sleep(duration);
-                Ok(())
-            })
-        })
-        .await
+        self.run(move |e, stop| with_held(e, &chord.keys, |_| stop.sleep(duration))).await
     }
 }
 
@@ -305,7 +336,7 @@ fn move_settled(e: &mut Enigo, x: i32, y: i32) -> Result<(), Error> {
 fn settle(e: &mut Enigo, x: i32, y: i32) -> Result<(), Error> {
     const POLL: Duration = Duration::from_millis(2);
     const LIMIT: Duration = Duration::from_millis(250);
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     loop {
         let (px, py) = e.location().map_err(input_err)?;
         if (px - x).abs() <= 1 && (py - y).abs() <= 1 {

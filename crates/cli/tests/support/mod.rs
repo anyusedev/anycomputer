@@ -21,6 +21,7 @@ pub struct Client {
 }
 
 /// The ways MCP clients stop a server.
+#[derive(Debug, Clone, Copy)]
 pub enum Stop {
     /// Close its input. Over HTTP there is none, so this is `Terminate`.
     CloseInput,
@@ -120,6 +121,13 @@ impl Client {
     /// Call a tool and return its result, whether or not it is an error.
     pub fn try_call(&mut self, tool: &str, arguments: Value) -> ToolResult {
         ToolResult(self.request("tools/call", json!({"name": tool, "arguments": arguments})))
+    }
+
+    /// Call a tool over stdio without waiting for it to finish.
+    pub fn start_call(&mut self, tool: &str, arguments: Value) {
+        let params = json!({"name": tool, "arguments": arguments});
+        self.send(json!({"jsonrpc": "2.0", "id": self.next_id, "method": "tools/call", "params": params}));
+        self.next_id += 1;
     }
 
     /// Call a tool that must succeed.

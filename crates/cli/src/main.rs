@@ -4,11 +4,15 @@
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anycomputer::{ComputerUseServer, Controller, DisplaySelector, ScreenshotBounds, ServerOptions};
 use clap::{Parser, Subcommand};
 use rmcp::ServiceExt;
 use tokio_util::sync::CancellationToken;
+
+/// How long calls may still run after the client closes our input.
+const FINISH_CALLS: Duration = Duration::from_secs(1);
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -110,9 +114,19 @@ async fn serve(cli: Cli) -> anyhow::Result<()> {
 async fn serve_over(transport: Transport, server: ComputerUseServer) -> anyhow::Result<()> {
     match transport {
         Transport::Stdio => {
-            let running = server.serve(rmcp::transport::stdio()).await?;
+            // Pass the input through a pipe, to see when the client closes it:
+            // rmcp then lets running calls go on for 5 seconds, which is long
+            // for an agent that nobody is connected to any more.
+            let (mut pipe, input) = tokio::io::duplex(64 * 1024);
+            let client_gone = tokio::spawn(async move {
+                let _ = tokio::io::copy(&mut tokio::io::stdin(), &mut pipe).await;
+                drop(pipe);
+                tokio::time::sleep(FINISH_CALLS).await;
+            });
+            let running = server.serve((input, tokio::io::stdout())).await?;
             tokio::select! {
                 stopped = running.waiting() => { stopped?; }
+                _ = client_gone => {}
                 _ = stop_signal() => {}
             }
         }

@@ -9,7 +9,7 @@ use image::RgbaImage;
 use serde_json::{Value, json};
 
 use crate::probe::{Button, COLORS, Event, HEIGHT, Mods, Probe, Scroll, WIDTH};
-use crate::support::{Client, ToolResult, post, wait_for};
+use crate::support::{Client, Stop, ToolResult, post, wait_for};
 
 type Test = fn(&Probe);
 
@@ -30,6 +30,7 @@ pub const ALL: &[(&str, Test)] = &[
     ("holds_a_key", holds_a_key),
     ("bad_input_is_an_error_and_does_nothing", bad_input_is_an_error_and_does_nothing),
     ("pauses_when_a_person_moves_the_pointer", pauses_when_a_person_moves_the_pointer),
+    ("stopping_the_server_stops_the_agent", stopping_the_server_stops_the_agent),
     #[cfg(target_os = "linux")]
     ("leaves_the_keyboard_as_it_was", leaves_the_keyboard_as_it_was),
     ("http_needs_the_token", http_needs_the_token),
@@ -409,17 +410,19 @@ fn holds_a_key(probe: &Probe) {
     let start = Instant::now();
     agent.call("computer_hold_key", json!({"text": "shift", "duration": 0.5}));
     assert!(start.elapsed() >= Duration::from_millis(500), "returned after {:?}", start.elapsed());
-    let shift = |events: &[Event]| -> Vec<bool> {
-        events
-            .iter()
-            .filter_map(|e| match e {
-                Event::KeyDown { key, .. } if key == "shift" => Some(true),
-                Event::KeyUp { key } if key == "shift" => Some(false),
-                _ => None,
-            })
-            .collect()
-    };
-    expect(probe, shift, vec![true, false]);
+    expect(probe, shift_changes, vec![true, false]);
+}
+
+/// Each time Shift went down (true) or up (false).
+fn shift_changes(events: &[Event]) -> Vec<bool> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::KeyDown { key, .. } if key == "shift" => Some(true),
+            Event::KeyUp { key } if key == "shift" => Some(false),
+            _ => None,
+        })
+        .collect()
 }
 
 // ---- safety ----------------------------------------------------------------
@@ -477,12 +480,47 @@ fn pauses_when_a_person_moves_the_pointer(probe: &Probe) {
     expect(probe, buttons, vec![Some((Button::Left, 1, NONE)), None]);
 }
 
+fn stopping_the_server_stops_the_agent(probe: &Probe) {
+    // Well under what MCP clients wait before they kill a server.
+    const LIMIT: Duration = Duration::from_secs(3);
+
+    for how in [Stop::CloseInput, Stop::Terminate] {
+        #[cfg(target_os = "linux")]
+        let keymap = probe.keymap();
+
+        // In the middle of a text that takes much longer to type.
+        probe.focus();
+        let mut client = Client::stdio(&[]);
+        let text = "Stop Me ".repeat(5000);
+        client.start_call("computer_type", json!({"text": text}));
+        wait_for(ARRIVAL, || (!probe.text().is_empty()).then_some(())).expect("typing to start");
+        let start = Instant::now();
+        client.stop(how);
+        assert!(start.elapsed() < LIMIT, "{how:?}: still typing after {:?}", start.elapsed());
+        std::thread::sleep(Duration::from_millis(200));
+        let typed = probe.text();
+        assert!(typed.len() < text.len() && text.starts_with(&typed), "{how:?}: typed {} characters", typed.len());
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(probe.text().len(), typed.len(), "{how:?}: text still arrives");
+        #[cfg(target_os = "linux")]
+        assert!(probe.keymap() == keymap, "{how:?}: the keyboard layout is still changed");
+
+        // While it holds a key, which must be let go.
+        probe.focus();
+        let mut client = Client::stdio(&[]);
+        client.start_call("computer_hold_key", json!({"text": "shift", "duration": 10}));
+        expect(probe, shift_changes, vec![true]);
+        let start = Instant::now();
+        client.stop(how);
+        assert!(start.elapsed() < LIMIT, "{how:?}: still holding after {:?}", start.elapsed());
+        expect(probe, shift_changes, vec![true, false]);
+    }
+}
+
 /// On X11, typing a character that no key types means changing the keyboard
 /// layout. If those changes outlive the server, later ones run out of keys.
 #[cfg(target_os = "linux")]
 fn leaves_the_keyboard_as_it_was(probe: &Probe) {
-    use crate::support::Stop;
-
     let before = probe.keymap();
     for stop in [Stop::CloseInput, Stop::Terminate] {
         probe.focus();

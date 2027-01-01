@@ -69,9 +69,11 @@ impl Probe {
     fn open(mtm: MainThreadMarker) -> Self {
         // The first screen is the one with the menu bar. Its bottom left is
         // where AppKit's coordinates start, with y pointing up.
-        let screen = NSScreen::screens(mtm).objectAtIndex(0).frame().size;
-        let screen = (screen.width as i32, screen.height as i32);
-        let origin = place(screen);
+        let primary = NSScreen::screens(mtm).objectAtIndex(0);
+        let (size, free) = (primary.frame().size, primary.visibleFrame());
+        let screen = (size.width as i32, size.height as i32);
+        // AppKit moves windows that overlap the Dock, so stay clear of it.
+        let origin = place(((free.origin.x + free.size.width) as i32, screen.1 - free.origin.y as i32));
         let content = rect(origin.0, screen.1 - origin.1 - HEIGHT, WIDTH, HEIGHT);
         // SAFETY: `setReleasedWhenClosed(false)` leaves the window to its `Retained`.
         let window = unsafe {
@@ -159,11 +161,14 @@ impl Probe {
         assert!(focused.is_some(), "the probe window did not get keyboard focus");
         // Let input that is already on its way arrive first.
         std::thread::sleep(Duration::from_millis(100));
-        with_ui(|ui, _| {
+        let at = with_ui(|ui, _| {
             ui.window.orderFrontRegardless();
             ui.window.makeFirstResponder(Some(&ui.text));
             ui.text.setString(&NSString::new());
+            let content = ui.window.contentRectForFrameRect(ui.window.frame()).origin;
+            (content.x as i32, self.screen.1 - content.y as i32 - HEIGHT)
         });
+        assert_eq!(at, self.origin, "macOS moved the probe window");
         self.events.lock().unwrap().clear();
     }
 

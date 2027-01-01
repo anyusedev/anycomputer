@@ -242,7 +242,7 @@ impl ComputerUseServer {
     }
 
     /// Call this before the process exits, so that the keyboard is left as it
-    /// was. Blocks until the current action is done.
+    /// was. Cuts the current action short and refuses any others.
     pub fn close(&self) {
         self.inner.input.close();
     }
