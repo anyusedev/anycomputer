@@ -8,13 +8,12 @@ use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
-#[cfg(not(windows))]
-use enigo::Coordinate;
-use enigo::{Axis, Button, Direction, Enigo, Key, Keyboard, Mouse, Settings};
+use enigo::{Axis, Direction, Enigo, Key, Keyboard, Mouse, Settings};
 use tokio::sync::oneshot;
 
-use crate::Error;
 use crate::keys::Chord;
+use crate::os::{Current, Os};
+use crate::{Button, Error, ScrollDirection};
 
 type Job = Box<dyn FnOnce(&mut Enigo) -> Result<(), Error> + Send>;
 type JobSender = mpsc::Sender<(Job, oneshot::Sender<Result<(), Error>>)>;
@@ -35,14 +34,6 @@ struct Starter {
     prompted: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScrollDirection {
-    Up,
-    Down,
-    Left,
-    Right,
-}
-
 impl Input {
     /// The input thread's sender, starting the thread if needed. Fails if the
     /// OS refuses an input connection (no X display, or on macOS while
@@ -55,9 +46,8 @@ impl Input {
         let prompt = !std::mem::replace(&mut state.prompted, true);
         // After the first attempt, don't spawn a thread that is bound to fail
         // (and log an error) on every action until Accessibility is granted.
-        #[cfg(target_os = "macos")]
-        if !prompt && !crate::macos::accessibility_granted() {
-            return Err(start_error(enigo::NewConError::NoPermission));
+        if !prompt {
+            Current::check_input()?;
         }
         let (tx, rx) = mpsc::channel::<(Job, oneshot::Sender<Result<(), Error>>)>();
         let (ready_tx, ready_rx) = mpsc::channel();
@@ -71,7 +61,7 @@ impl Input {
                         e
                     }
                     Err(e) => {
-                        let _ = ready_tx.send(Err(start_error(e)));
+                        let _ = ready_tx.send(Err(Current::input_start_error(e)));
                         return;
                     }
                 };
@@ -107,6 +97,11 @@ impl Input {
 
     /// Click `count` times at the current position, with `modifiers` held.
     pub async fn click(&self, button: Button, count: u32, modifiers: Vec<Key>) -> Result<(), Error> {
+        let button = match button {
+            Button::Left => enigo::Button::Left,
+            Button::Middle => enigo::Button::Middle,
+            Button::Right => enigo::Button::Right,
+        };
         self.run(move |e| {
             with_held(e, &modifiers, |e| {
                 for i in 0..count {
@@ -121,7 +116,7 @@ impl Input {
         .await
     }
 
-    pub async fn button(&self, button: Button, direction: Direction) -> Result<(), Error> {
+    pub async fn button(&self, button: enigo::Button, direction: Direction) -> Result<(), Error> {
         self.run(move |e| e.button(button, direction).map_err(input_err)).await
     }
 
@@ -130,19 +125,19 @@ impl Input {
     pub async fn drag(&self, from: (i32, i32), to: (i32, i32)) -> Result<(), Error> {
         self.run(move |e| {
             move_settled(e, from.0, from.1)?;
-            e.button(Button::Left, Direction::Press).map_err(input_err)?;
+            e.button(enigo::Button::Left, Direction::Press).map_err(input_err)?;
             let result = (|| {
                 const STEPS: i32 = 12;
                 for i in 1..=STEPS {
                     thread::sleep(Duration::from_millis(12));
                     let x = from.0 + (to.0 - from.0) * i / STEPS;
                     let y = from.1 + (to.1 - from.1) * i / STEPS;
-                    move_pointer(e, x, y)?;
+                    Current::move_pointer(e, x, y)?;
                 }
                 settle(e, to.0, to.1)
             })();
             // Always release, even if a move failed.
-            let release = e.button(Button::Left, Direction::Release).map_err(input_err);
+            let release = e.button(enigo::Button::Left, Direction::Release).map_err(input_err);
             result.and(release)
         })
         .await
@@ -164,7 +159,7 @@ impl Input {
             // Type in chunks so long strings don't overrun the event queue.
             let chars: Vec<char> = text.chars().collect();
             for chunk in chars.chunks(50) {
-                type_chunk(e, chunk)?;
+                Current::type_text(e, &chunk.iter().collect::<String>())?;
                 thread::sleep(Duration::from_millis(10));
             }
             Ok(())
@@ -196,35 +191,12 @@ impl Input {
     }
 }
 
-/// On macOS, replace character keys with the raw keycode that types them on
-/// the current layout (plus Shift if needed). enigo's own lookup must run on
-/// the main thread and aborts the process from ours; see `macos.rs`.
-#[cfg(target_os = "macos")]
-fn resolve(keys: &[Key]) -> Result<Vec<Key>, Error> {
-    let mut out = Vec::with_capacity(keys.len() + 1);
-    for k in keys {
-        match k {
-            Key::Unicode(c) => {
-                let (code, shift) = crate::macos::keycode_for_char(*c)?;
-                if shift && !out.contains(&Key::Shift) {
-                    out.push(Key::Shift);
-                }
-                out.push(Key::Other(code as u32));
-            }
-            other => out.push(*other),
-        }
-    }
-    Ok(out)
-}
-
-/// On Windows, replace character keys with the keys that type them on the
-/// current layout; see `windows.rs`.
-#[cfg(windows)]
+/// Replace character keys with the keys that type them on the current layout.
 fn resolve(keys: &[Key]) -> Result<Vec<Key>, Error> {
     let mut out = Vec::with_capacity(keys.len() + 1);
     for k in keys {
         let expanded = match k {
-            Key::Unicode(c) => crate::windows::keys_for_char(*c)?,
+            Key::Unicode(c) => Current::keys_for_char(*c)?,
             other => vec![*other],
         };
         for key in expanded {
@@ -236,52 +208,12 @@ fn resolve(keys: &[Key]) -> Result<Vec<Key>, Error> {
     Ok(out)
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
-fn resolve(keys: &[Key]) -> Result<Vec<Key>, Error> {
-    Ok(keys.to_vec())
-}
-
-#[cfg(not(windows))]
-fn type_chunk(e: &mut Enigo, chunk: &[char]) -> Result<(), Error> {
-    e.text(&chunk.iter().collect::<String>()).map_err(input_err)
-}
-
-/// On Windows, enigo's `text` presses Return for "\n" and then types the
-/// character as well (same for tabs), so press those keys ourselves.
-#[cfg(windows)]
-fn type_chunk(e: &mut Enigo, chunk: &[char]) -> Result<(), Error> {
-    for part in chunk.split_inclusive(|c| matches!(c, '\r' | '\n' | '\t')) {
-        let (key, text) = match part.split_last() {
-            Some(('\n', text)) => (Some(Key::Return), text),
-            Some(('\t', text)) => (Some(Key::Tab), text),
-            // "\r\n" is one line break.
-            Some(('\r', text)) => (None, text),
-            _ => (None, part),
-        };
-        e.text(&text.iter().collect::<String>()).map_err(input_err)?;
-        if let Some(key) = key {
-            e.key(key, Direction::Click).map_err(input_err)?;
-        }
-    }
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn move_pointer(e: &mut Enigo, x: i32, y: i32) -> Result<(), Error> {
-    e.move_mouse(x, y, Coordinate::Abs).map_err(input_err)
-}
-
-#[cfg(windows)]
-fn move_pointer(_: &mut Enigo, x: i32, y: i32) -> Result<(), Error> {
-    crate::windows::move_pointer(x, y)
-}
-
 /// Move the pointer and wait until the OS reports it there. On macOS the
 /// move is applied asynchronously, and enigo posts button events at the
 /// *reported* position: without this, a click right after a move lands where
 /// the pointer used to be (and warps it back there).
 fn move_settled(e: &mut Enigo, x: i32, y: i32) -> Result<(), Error> {
-    move_pointer(e, x, y)?;
+    Current::move_pointer(e, x, y)?;
     settle(e, x, y)
 }
 
@@ -326,15 +258,6 @@ fn with_held(e: &mut Enigo, keys: &[Key], f: impl FnOnce(&mut Enigo) -> Result<(
     result
 }
 
-fn start_error(e: enigo::NewConError) -> Error {
-    #[cfg(target_os = "macos")]
-    if matches!(e, enigo::NewConError::NoPermission) {
-        let pane = crate::macos::control_pane();
-        return Error::Input(crate::macos::missing_permission(pane, pane, "retry"));
-    }
-    Error::Input(format!("cannot open input connection: {e}"))
-}
-
-fn input_err(e: enigo::InputError) -> Error {
+pub(crate) fn input_err(e: enigo::InputError) -> Error {
     Error::Input(e.to_string())
 }

@@ -18,7 +18,10 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use anycomputer::{ActionGuard, ComputerUseServer, Controller, Event, PauseReason, ServerOptions};
+use anycomputer_mcp::{ComputerUseServer, http};
+use anycomputer_platform::{
+    ActionGuard, Controller, DisplaySelector, Event, LocalComputer, PauseReason, Permissions, ScreenshotBounds,
+};
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -60,16 +63,12 @@ struct Snapshot {
     server_error: Option<String>,
     hotkey_error: Option<String>,
     platform: &'static str,
-    permissions: Option<serde_json::Value>,
+    permissions: Option<Permissions>,
     recent: Vec<Event>,
 }
 
 #[tauri::command]
 fn get_state(state: State<'_, AppState>) -> Snapshot {
-    #[cfg(target_os = "macos")]
-    let permissions = serde_json::to_value(anycomputer::macos::check()).ok();
-    #[cfg(not(target_os = "macos"))]
-    let permissions = None;
     Snapshot {
         paused: state.controller.is_paused(),
         url: format!("http://127.0.0.1:{PORT}/mcp"),
@@ -78,7 +77,7 @@ fn get_state(state: State<'_, AppState>) -> Snapshot {
         server_error: state.server_error.lock().unwrap().clone(),
         hotkey_error: state.hotkey_error.clone(),
         platform: std::env::consts::OS,
-        permissions,
+        permissions: anycomputer_platform::permissions(),
         recent: state.recent.lock().unwrap().iter().cloned().collect(),
     }
 }
@@ -94,10 +93,7 @@ fn set_paused(paused: bool, state: State<'_, AppState>) {
 
 #[tauri::command]
 fn request_screen_recording() -> bool {
-    #[cfg(target_os = "macos")]
-    return anycomputer::macos::request_screen_recording();
-    #[cfg(not(target_os = "macos"))]
-    true
+    anycomputer_platform::request_screen_recording()
 }
 
 /// Keeps agents off this app's own window: otherwise an agent could click
@@ -165,7 +161,7 @@ fn load_or_create_token(dir: &Path) -> anyhow::Result<String> {
         }
     }
     std::fs::create_dir_all(dir)?;
-    let token = anycomputer::http::generate_token();
+    let token = http::generate_token();
     std::fs::write(&path, &token)?;
     // On Windows the app data directory is in the user's profile, which other
     // (non-administrator) users can't read.
@@ -230,8 +226,7 @@ fn main() {
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();
 
-    let options = ServerOptions::default();
-    let controller = Arc::new(Controller::new(options.takeover_detection));
+    let controller = Arc::new(Controller::new(true));
     let hotkey_controller = controller.clone();
 
     tauri::Builder::default()
@@ -301,28 +296,23 @@ fn main() {
                 }
             });
 
-            // Start the MCP server. If input or capture can't start (on
-            // macOS: permissions not granted yet), keep the app up and show why.
+            // Start the MCP server. Missing macOS permissions don't stop it:
+            // actions fail with an explanation until they are granted.
             let guard: Arc<dyn ActionGuard> = Arc::new(OwnWindowGuard { app: handle.clone() });
-            match ComputerUseServer::with_guard(options.clone(), controller.clone(), Some(guard)) {
-                Ok(server) => {
-                    let error_slot = state.server_error.clone();
-                    let cancel = state.cancel.clone();
-                    let err_handle = handle.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, PORT));
-                        if let Err(e) = anycomputer::http::serve(addr, server, token, cancel).await {
-                            tracing::error!("MCP server stopped: {e:#}");
-                            *error_slot.lock().unwrap() = Some(format!("MCP server stopped: {e:#}"));
-                            let _ = err_handle.emit("server-error", ());
-                        }
-                    });
+            let bounds = ScreenshotBounds::default();
+            let computer = LocalComputer::new(DisplaySelector::Primary, bounds, controller.clone(), Some(guard));
+            let server = ComputerUseServer::new(Arc::new(computer));
+            let error_slot = state.server_error.clone();
+            let cancel = state.cancel.clone();
+            let err_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, PORT));
+                if let Err(e) = http::serve(addr, server, token, cancel).await {
+                    tracing::error!("MCP server stopped: {e:#}");
+                    *error_slot.lock().unwrap() = Some(format!("MCP server stopped: {e:#}"));
+                    let _ = err_handle.emit("server-error", ());
                 }
-                Err(e) => {
-                    tracing::error!("could not start: {e}");
-                    *state.server_error.lock().unwrap() = Some(e.to_string());
-                }
-            }
+            });
 
             app.manage(state);
             build_tray(&handle)?;

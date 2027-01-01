@@ -1,23 +1,17 @@
 [package]
-name = "anycomputer"
-description = "Expose this computer as a computer-use target over MCP (screen capture + input injection)"
+name = "anycomputer-platform"
+description = "See and control this computer on macOS, Windows and Linux: screen capture, input, pause and takeover"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
-anyhow.workspace = true
-axum.workspace = true
-base64.workspace = true
+async-trait.workspace = true
 enigo.workspace = true
 image.workspace = true
-rmcp.workspace = true
-schemars.workspace = true
 serde.workspace = true
-serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-tokio-util.workspace = true
 tracing.workspace = true
 xcap.workspace = true
 

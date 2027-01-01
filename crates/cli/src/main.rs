@@ -5,7 +5,8 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
-use anycomputer::{ComputerUseServer, Controller, DisplaySelector, ScreenshotBounds, ServerOptions};
+use anycomputer_mcp::{ComputerUseServer, http};
+use anycomputer_platform::{Controller, DisplaySelector, LocalComputer, ScreenshotBounds};
 use clap::{Parser, Subcommand};
 use rmcp::ServiceExt;
 use tokio_util::sync::CancellationToken;
@@ -75,13 +76,11 @@ fn run(cli: Cli) -> anyhow::Result<()> {
 }
 
 async fn serve(cli: Cli) -> anyhow::Result<()> {
-    let options = ServerOptions {
-        display: cli.display.map_or(DisplaySelector::Primary, DisplaySelector::Index),
-        bounds: ScreenshotBounds { max_width: cli.max_width, max_height: cli.max_height },
-        takeover_detection: !cli.no_takeover_detection,
-    };
-    let controller = Arc::new(Controller::new(options.takeover_detection));
-    let server = ComputerUseServer::new(options, controller)?;
+    let display = cli.display.map_or(DisplaySelector::Primary, DisplaySelector::Index);
+    let bounds = ScreenshotBounds { max_width: cli.max_width, max_height: cli.max_height };
+    let controller = Arc::new(Controller::new(!cli.no_takeover_detection));
+    let computer = LocalComputer::new(display, bounds, controller, None);
+    let server = ComputerUseServer::new(Arc::new(computer));
 
     match cli.transport.unwrap_or(Transport::Stdio) {
         Transport::Stdio => {
@@ -90,7 +89,7 @@ async fn serve(cli: Cli) -> anyhow::Result<()> {
         }
         Transport::Http { port, token } => {
             let token = token.unwrap_or_else(|| {
-                let t = anycomputer::http::generate_token();
+                let t = http::generate_token();
                 eprintln!("Bearer token: {t}");
                 t
             });
@@ -101,7 +100,7 @@ async fn serve(cli: Cli) -> anyhow::Result<()> {
                 on_ctrl_c.cancel();
             });
             let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-            anycomputer::http::serve(addr, server, token, cancel).await?;
+            http::serve(addr, server, token, cancel).await?;
         }
     }
     Ok(())

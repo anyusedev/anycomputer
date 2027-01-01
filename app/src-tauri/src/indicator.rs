@@ -14,8 +14,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anycomputer::controller::Outcome;
-use anycomputer::{Controller, Event};
+use anycomputer_platform::{Controller, Event, Outcome};
 use tauri::window::Color;
 use tauri::window::WindowBuilder;
 use tauri::{AppHandle, Manager, Monitor, WebviewUrl, WebviewWindowBuilder, Window};
