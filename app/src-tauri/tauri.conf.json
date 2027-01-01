@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "anycomputer",
-  "version": "0.1.0",
   "identifier": "dev.anyuse.anycomputer",
   "build": {
     "frontendDist": "../ui"
@@ -15,7 +14,8 @@
         "width": 620,
         "height": 720,
         "minWidth": 480,
-        "minHeight": 480
+        "minHeight": 480,
+        "visible": false
       }
     ],
     "security": {
@@ -44,6 +44,13 @@
     "macOS": {
       "minimumSystemVersion": "15.0",
       "signingIdentity": "-"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://github.com/anyusedev/anycomputer/releases/latest/download/latest.json"],
+      "pubkey": "",
+      "requireSignedVersion": true
     }
   }
 }

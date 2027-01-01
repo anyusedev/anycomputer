@@ -205,3 +205,27 @@ jobs:
         with:
           name: anycomputer-windows
           path: dist/*
+
+  # An old version of the app and the CLI updates itself to a new one.
+  update:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      # It builds everything twice, and nothing here depends on speed.
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: 0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y $LINUX_DEPS xvfb
+          xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session scripts/test-update.sh
+      - if: runner.os != 'Linux'
+        run: scripts/test-update.sh

@@ -1,6 +1,9 @@
 //! Headless server: `anycomputer stdio` for local MCP clients that
 //! launch servers as subprocesses (Claude Code, Codex, Claude Desktop), or
 //! `anycomputer http` for clients that connect over Streamable HTTP.
+//! `anycomputer update` replaces the executable with the latest release.
+
+mod update;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -19,7 +22,7 @@ const FINISH_CALLS: Duration = Duration::from_secs(1);
 #[command(version, about)]
 struct Cli {
     #[command(subcommand)]
-    transport: Option<Transport>,
+    command: Option<Command>,
     /// Display to control (index into the OS display list). Default: primary.
     #[arg(long, global = true)]
     display: Option<usize>,
@@ -35,7 +38,7 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
-enum Transport {
+enum Command {
     /// Speak MCP over stdin/stdout (default).
     Stdio,
     /// Serve MCP over Streamable HTTP at http://127.0.0.1:<port>/mcp.
@@ -46,6 +49,13 @@ enum Transport {
         #[arg(long, env = "ANYCOMPUTER_TOKEN")]
         token: Option<String>,
     },
+    /// Update this executable to the latest release.
+    Update,
+}
+
+enum Transport {
+    Stdio,
+    Http { port: u16, token: Option<String> },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -100,12 +110,17 @@ async fn stop_signal() {
 }
 
 async fn serve(cli: Cli) -> anyhow::Result<()> {
+    let transport = match cli.command.unwrap_or(Command::Stdio) {
+        Command::Update => return update::run().await,
+        Command::Stdio => Transport::Stdio,
+        Command::Http { port, token } => Transport::Http { port, token },
+    };
     let display = cli.display.map_or(DisplaySelector::Primary, DisplaySelector::Index);
     let bounds = ScreenshotBounds { max_width: cli.max_width, max_height: cli.max_height };
     let controller = Arc::new(Controller::new(!cli.no_takeover_detection));
     let computer = Arc::new(LocalComputer::new(display, bounds, controller, None));
     let server = ComputerUseServer::new(computer.clone());
-    let result = serve_over(cli.transport.unwrap_or(Transport::Stdio), server).await;
+    let result = serve_over(transport, server).await;
     computer.close();
     result
 }

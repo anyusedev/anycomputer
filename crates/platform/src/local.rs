@@ -171,6 +171,13 @@ impl Computer for LocalComputer {
     /// Check with the controller, do it, and record it in the audit stream.
     async fn perform(&self, action: Action) -> Result<Output, Error> {
         let (name, detail) = (action.name(), action.detail());
+        let _running = match self.controller.begin() {
+            Ok(running) => running,
+            Err(e) => {
+                self.controller.record(name, detail, Outcome::Blocked(e.to_string()));
+                return Err(e);
+            }
+        };
         let pointer = self.input.location().await.ok();
         if let Err(e) = self.controller.admit(pointer) {
             self.controller.record(name, detail, Outcome::Blocked(e.to_string()));

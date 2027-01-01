@@ -585,6 +585,11 @@ fn app_drives_the_desktop(probe: &Probe) {
     } else {
         PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("app-data")
     };
+    // This test ends with control paused, which the app remembers. Start
+    // without that, and put back what was there.
+    let settings = data.join("dev.anyuse.anycomputer/settings.json");
+    let settings_before = std::fs::read(&settings).ok();
+    let _ = std::fs::remove_file(&settings);
     let server = Command::new(app).env("XDG_DATA_HOME", &data).stdin(Stdio::null()).spawn().unwrap();
     wait_for(Duration::from_secs(30), || post(PORT, None, None, "{}").ok()).expect("the app to start its server");
     let token = std::fs::read_to_string(data.join("dev.anyuse.anycomputer/token")).unwrap();
@@ -616,6 +621,12 @@ fn app_drives_the_desktop(probe: &Probe) {
 
     // It cleans up when it is asked to stop.
     agent.client.stop(Stop::Terminate);
+    let saved = std::fs::read_to_string(&settings).unwrap();
+    match settings_before {
+        Some(before) => std::fs::write(&settings, before).unwrap(),
+        None => std::fs::remove_file(&settings).unwrap(),
+    }
+    assert!(saved.contains(r#""paused": true"#), "the app forgot that control was paused: {saved}");
     #[cfg(target_os = "linux")]
     assert!(probe.keymap() == keymap, "the app left the keyboard layout changed");
 }
