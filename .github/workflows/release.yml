@@ -99,6 +99,8 @@ jobs:
     needs: [macos, linux, windows]
     runs-on: macos-latest
     environment: release
+    # Two runs at once could both find that the version is new.
+    concurrency: release
     permissions:
       contents: write
     steps:
@@ -121,7 +123,16 @@ jobs:
           echo "VERSION=$version" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
-          path: ${{ runner.temp }}/built
+          name: unsigned-macos
+          path: ${{ runner.temp }}/built/unsigned-macos
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages-linux
+          path: ${{ runner.temp }}/built/packages-linux
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages-windows
+          path: ${{ runner.temp }}/built/packages-windows
       - name: Unpack
         run: |
           cd "$RUNNER_TEMP"
@@ -132,7 +143,6 @@ jobs:
             cp "built/packages-$file" packages
           done
           tar -xzf built/unsigned-macos/unsigned.tar.gz -C unsigned
-          brew install --quiet minisign
       - name: Sign and notarize the Mac app and CLI
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -150,6 +160,8 @@ jobs:
             "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION"
       - name: Check that installed copies will accept them
         run: |
+          # Not before the keys were used, as it runs code of others.
+          brew install --quiet minisign
           # One for each system and processor, for the app and for the CLI.
           jq -e '.platforms | length == 9' "$RUNNER_TEMP/packages/latest.json"
           ANYCOMPUTER_UPDATE_KEY=$(cat scripts/update-key.pub)

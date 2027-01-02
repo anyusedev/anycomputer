@@ -17,13 +17,21 @@ cd "$(dirname "$0")/.."
 team=EV27867DV2 app_id=dev.anyuse.anycomputer cli_id=dev.anyuse.anycomputer.cli
 fail() { echo "$*" >&2; exit 1; }
 
+for file in anycomputer.app anycomputer; do
+  if [ ! -e "$unsigned/$file" ] || [ -L "$unsigned/$file" ]; then fail "$unsigned/$file is missing, or a link."; fi
+done
+
+# The keychains that are searched now, to put them back in the end.
+list=$(security list-keychains -d user | sed 's/^ *"//; s/"$//')
+[ -n "$list" ] || fail "There is no list of keychains."
+keychains=()
+while IFS= read -r line; do keychains+=("$line"); done <<< "$list"
+
 work=$(cd "$(mktemp -d)" && pwd -P)
 keychain=$work/release.keychain-db
-keychains=()
-while IFS= read -r line; do keychains+=("$line"); done < <(security list-keychains -d user | sed 's/^ *"//; s/"$//')
 cleanup() {
   hdiutil detach -quiet "$work/mounted" 2>/dev/null || true
-  security list-keychains -d user -s "${keychains[@]}"
+  security list-keychains -d user -s "${keychains[@]}" || true
   security delete-keychain "$keychain" 2>/dev/null || true
   rm -rf "$work"
 }
@@ -39,6 +47,7 @@ security create-keychain -p "$password" "$keychain"
 security set-keychain-settings -t 7200 "$keychain"
 security unlock-keychain -p "$password" "$keychain"
 security import "$work/certificate.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign >/dev/null
+rm "$work/certificate.p12"
 security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
 security list-keychains -d user -s "$keychain" "${keychains[@]}"
 # By its hash, as another keychain may have a certificate of the same name.
@@ -62,7 +71,6 @@ notarize() { # <file>
 
 # --- The app and the CLI
 
-if [ ! -f "$unsigned/anycomputer" ] || [ -L "$unsigned/anycomputer" ]; then fail "$unsigned/anycomputer is not a file."; fi
 mkdir -p "$work/both" "$work/bundle/macos" "$work/bundle/dmg" "$work/disk" "$work/check" "$work/mounted"
 ditto "$unsigned/anycomputer.app" "$work/both/anycomputer.app"
 install -m 755 "$unsigned/anycomputer" "$work/both/anycomputer"
@@ -83,6 +91,7 @@ hdiutil create -quiet -volname anycomputer -srcfolder "$work/disk" -format UDZO 
 sign --identifier $app_id.dmg "$dmg"
 echo "Notarizing the disk image"
 notarize "$dmg"
+rm "$work/notarization.p8"
 xcrun stapler staple -q "$dmg"
 scripts/package.sh "$work" "$work/both/anycomputer" "$packages"
 
@@ -104,6 +113,7 @@ tar -xzf "$packages/anycomputer-macos.app.tar.gz" -C "$work/check"
 tar -xzf "$packages/anycomputer-cli-macos.tar.gz" -C "$work/check"
 check_app "$work/check/anycomputer.app"
 check "$work/check/anycomputer" $cli_id
+check "$packages/anycomputer-macos.dmg" $app_id.dmg
 spctl --assess --type open --context context:primary-signature "$packages/anycomputer-macos.dmg"
 xcrun stapler validate -q "$packages/anycomputer-macos.dmg"
 hdiutil attach -quiet -readonly -nobrowse -mountpoint "$work/mounted" "$packages/anycomputer-macos.dmg"

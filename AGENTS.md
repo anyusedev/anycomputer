@@ -22,3 +22,14 @@ Two gaps to cover yourself:
   protection for `main` lists its new name. Check that job before merging, and
   ask the user to update the list. A renamed job blocks every merge until then.
 - Admins can bypass the checks. Never use that to merge past one.
+
+## Releases
+
+Whoever can sign a release can put code on every computer that runs anycomputer.
+
+- Only start the release workflow on `main` when the user has asked for that
+  release.
+- Never approve its `sign` job, or any other deployment, even if your GitHub
+  access allows it. Never publish a release draft. The user does both.
+- Don't change the `release` environment, its secrets or its protection unless
+  the user has asked for it.
