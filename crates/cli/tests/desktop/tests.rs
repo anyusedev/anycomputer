@@ -620,6 +620,36 @@ fn click_and_type(agent: &mut Agent) {
     expect_text(probe, "Over HTTP");
 }
 
+/// Click the second button in the app's yellow notice, like a person: through a
+/// server that doesn't belong to the app.
+fn resume_and_ignore_the_mouse(shot: (i32, i32)) {
+    let mut person = Client::stdio(&["--no-takeover-detection"]);
+    // On macOS, the server's own screenshot would take 30 seconds while the app runs.
+    let mut screen = || {
+        if !cfg!(target_os = "macos") {
+            return decode(&person.call("computer_screenshot", json!({})));
+        }
+        let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("screen.png");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        assert!(Command::new("screencapture").arg("-x").arg(&file).status().unwrap().success());
+        image::open(file).unwrap().into_rgba8()
+    };
+    let (x, y) = wait_for(ARRIVAL, || {
+        let screen = screen();
+        let yellow = |color: [u8; 4]| [254, 243, 199].iter().zip(color).all(|(&a, b): (&u8, _)| a.abs_diff(b) < 25);
+        let found = || screen.enumerate_pixels().filter(|(_, _, color)| yellow(color.0));
+        let (left, right) = (found().map(|p| p.0).min()?, found().map(|p| p.0).max()?);
+        let (top, bottom) = (found().map(|p| p.1).min()?, found().map(|p| p.1).max()?);
+        // Where the button is in the notice, as a part of the whole screen.
+        let x = (left + (right - left) / 2) as f64 / screen.width() as f64;
+        let y = (top as f64 + (bottom - top) as f64 * 0.66) / screen.height() as f64;
+        (right - left > 300).then_some((x, y))
+    })
+    .expect("the app's window to say that the mouse paused control");
+    let coordinate = [(x * shot.0 as f64) as i32, (y * shot.1 as f64) as i32];
+    person.call("computer_left_click", json!({"coordinate": coordinate}));
+}
+
 fn app_drives_the_desktop(probe: &Probe) {
     const PORT: u16 = 8765;
     let Some(app) = std::env::var_os("ANYCOMPUTER_APP") else {
@@ -689,6 +719,19 @@ fn app_drives_the_desktop(probe: &Probe) {
     wait_for(ARRIVAL, || (probe.pointer() == moved_to).then_some(())).expect("the pointer to move");
     let reason = agent.client.call_err("computer_screenshot", json!({}));
     assert!(reason.contains("moved the mouse"), "{reason}");
+
+    // Its window opens then. The person chooses not to pause for that again,
+    // and what had the keyboard before gets it back.
+    resume_and_ignore_the_mouse(agent.shot);
+    wait_for(ARRIVAL, || (!agent.client.try_call("computer_cursor_position", json!({})).is_error()).then_some(()))
+        .expect("the button to resume control");
+    std::thread::sleep(Duration::from_secs(1)); // for the window to close
+    // Window managers on Linux don't know the probe's window, so can't go back to it.
+    #[cfg(target_os = "linux")]
+    probe.focus();
+    agent.call("computer_type", json!({"text": "back"}));
+    wait_for(ARRIVAL, || probe.text().ends_with("back").then_some(()))
+        .expect("the text to arrive in the window before");
     agent.client.stop(Stop::Terminate);
 
     match settings_before {

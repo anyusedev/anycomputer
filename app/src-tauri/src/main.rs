@@ -12,6 +12,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(target_os = "macos")]
+mod front_app;
 mod indicator;
 mod settings;
 mod updates;
@@ -60,7 +62,7 @@ struct AppState {
     cancel: CancellationToken,
     settings: Arc<SettingsFile>,
     updates: Arc<Updates>,
-    /// Whether the window is only open because the person moved the mouse.
+    /// Whether the window is only in front because the person moved the mouse.
     opened_by_pause: AtomicBool,
 }
 
@@ -132,7 +134,9 @@ fn set_paused(paused: bool, state: State<'_, AppState>) {
 /// pressing more keys in one action. So nothing may be turned off just after one.
 #[tauri::command]
 fn set_pause_on_mouse_move(on: bool, state: State<'_, AppState>) -> Result<(), String> {
-    if !on && !state.controller.is_idle(NOT_AN_AGENT) {
+    // Agents can't press keys after the mouse paused them, only try to.
+    let paused_by_mouse = state.controller.pause_reason() == Some(PauseReason::Takeover);
+    if !on && !paused_by_mouse && !state.controller.is_idle(NOT_AN_AGENT) {
         return Err("An agent is using the computer right now. Pause it first.".into());
     }
     state.controller.set_takeover_detection(on);
@@ -245,12 +249,17 @@ fn show_pause_by_mouse(app: &AppHandle, state: &AppState, event: &Event) {
     let Some(w) = app.get_webview_window("main") else { return };
     match event {
         Event::Paused { reason: PauseReason::Takeover, .. } => {
-            let was_open = w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false);
-            state.opened_by_pause.store(!was_open, Ordering::SeqCst);
+            // If it was open behind other windows, it has to go as well: agents
+            // can't use what is under it.
+            state.opened_by_pause.store(!w.is_focused().unwrap_or(false), Ordering::SeqCst);
+            #[cfg(target_os = "macos")]
+            front_app::remember();
             show_window(app);
         }
         Event::Resumed { .. } if state.opened_by_pause.swap(false, Ordering::SeqCst) => {
             let _ = w.hide();
+            #[cfg(target_os = "macos")]
+            let _ = app.run_on_main_thread(front_app::restore);
         }
         _ => {}
     }
