@@ -5,6 +5,7 @@
 //! code signature, so a re-signed build must be granted again.
 
 use std::ffi::{c_char, c_int};
+use std::sync::Once;
 
 use enigo::{Enigo, Key, NewConError, Settings};
 
@@ -42,6 +43,12 @@ impl Os for MacOs {
         if screen_recording_granted() {
             return Ok(());
         }
+        // Have macOS ask the user, which also puts this program in the list in
+        // System Settings: a command-line tool is hard to add there by hand.
+        static ASK: Once = Once::new();
+        ASK.call_once(|| {
+            Self::request_screen_recording();
+        });
         Err(Error::Capture(missing_permission(
             "Screen Recording",
             "Screen & System Audio Recording",
