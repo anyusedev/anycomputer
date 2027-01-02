@@ -42,6 +42,7 @@
     { "name": "computer_key", "description": "Press keys" },
     { "name": "computer_hold_key", "description": "Hold a key down" },
     { "name": "computer_wait", "description": "Wait" },
-    { "name": "computer_cursor_position", "description": "Find the pointer" }
+    { "name": "computer_cursor_position", "description": "Find the pointer" },
+    { "name": "computer_open_app", "description": "Open an app by name" }
   ]
 }

@@ -192,11 +192,14 @@ dependencies = [
  "dispatch2",
  "enigo",
  "image",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
  "serde",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
  "windows 0.62.2",
+ "x11rb",
  "xcap",
 ]
 

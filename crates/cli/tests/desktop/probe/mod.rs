@@ -5,7 +5,7 @@
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::{Probe, run};
+pub use linux::{APP_FLAG, Probe, run, run_app};
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]

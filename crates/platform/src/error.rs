@@ -17,7 +17,10 @@ pub enum Error {
         an action, they can choose \"Resume, and don't pause when I move the mouse\" in the app's window"
     )]
     Takeover,
-    #[error("coordinate ({x}, {y}) is outside the screenshot ({width}x{height})")]
+    #[error(
+        "coordinate ({x}, {y}) is outside the screenshot, which is {width}x{height} pixels; take a new screenshot and \
+        use pixels of that image"
+    )]
     OutOfBounds { x: i32, y: i32, width: u32, height: u32 },
     #[error("{0}")]
     InvalidArgument(String),

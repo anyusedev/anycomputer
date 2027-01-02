@@ -16,6 +16,7 @@ reqwest.workspace = true
 rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
 schemars.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
@@ -25,4 +26,3 @@ tracing.workspace = true
 async-trait.workspace = true
 prost.workspace = true
 rustls.workspace = true
-serde_json.workspace = true

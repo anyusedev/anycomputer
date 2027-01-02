@@ -12,6 +12,7 @@
 //! Inside, `screen` and `input` hold what all systems share, and `os` what
 //! differs between macOS, Windows and Linux.
 
+mod apps;
 mod audit;
 mod controller;
 mod error;

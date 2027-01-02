@@ -29,6 +29,7 @@ pub const ALL: &[(&str, Test)] = &[
     ("types_text", types_text),
     ("presses_keys", presses_keys),
     ("holds_a_key", holds_a_key),
+    ("opens_an_app_by_name", opens_an_app_by_name),
     ("bad_input_is_an_error_and_does_nothing", bad_input_is_an_error_and_does_nothing),
     ("pauses_when_a_person_moves_the_pointer", pauses_when_a_person_moves_the_pointer),
     ("stopping_the_server_stops_the_agent", stopping_the_server_stops_the_agent),
@@ -381,6 +382,41 @@ fn types_text(probe: &Probe) {
     probe.focus();
     agent.call("computer_type", json!({"text": "one\r\ntwo\rthree"}));
     expect_text(probe, "one\ntwo\nthree");
+}
+
+/// The results also say which window is in front.
+#[cfg(target_os = "linux")]
+fn opens_an_app_by_name(probe: &Probe) {
+    let data = std::env::temp_dir().join(format!("anycomputer-apps-{}", std::process::id()));
+    std::fs::create_dir_all(data.join("applications")).unwrap();
+    let exec = format!("\"{}\" {} Probeapp %U", std::env::current_exe().unwrap().display(), crate::probe::APP_FLAG);
+    let entry = format!("[Desktop Entry]\nType=Application\nName=My Probeapp\nExec={exec}\n");
+    std::fs::write(data.join("applications/probe.desktop"), entry).unwrap();
+
+    let env = [("XDG_DATA_HOME", data.to_str().unwrap())];
+    let mut agent = Agent::new(probe, Client::stdio_with(&[], &env));
+    let front = r#"In front: "Probeapp", window "Hello \"you\""."#;
+    assert_eq!(agent.call("computer_open_app", json!({"name": "probeapp"})).text(), format!("OK. {front}"));
+    assert_eq!(agent.call("computer_key", json!({"text": "a"})).text(), format!("OK. {front}"));
+    unknown_apps_are_explained(&mut agent, "My Probeapp");
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+fn opens_an_app_by_name(probe: &Probe) {
+    let mut agent = Agent::stdio(probe, &[]);
+    for action in ["opens", "switches to"] {
+        probe.focus();
+        let opened = agent.call("computer_open_app", json!({"name": "calculator"}));
+        assert!(opened.text().starts_with(r#"OK. In front: "Calculator""#), "{action}: {}", opened.text());
+    }
+    Command::new("killall").arg("Calculator").status().unwrap();
+    unknown_apps_are_explained(&mut agent, "Calculator");
+}
+
+fn unknown_apps_are_explained(agent: &mut Agent, installed: &str) {
+    let unknown = agent.client.call_err("computer_open_app", json!({"name": "No Such App"}));
+    assert!(unknown.contains("No Such App") && unknown.contains(installed), "{unknown}");
 }
 
 fn presses_keys(probe: &Probe) {

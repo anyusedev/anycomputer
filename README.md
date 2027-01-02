@@ -66,17 +66,29 @@ calls by adding `computer_` (see
 | `computer_mouse_move` | `coordinate` |
 | `computer_left_click_drag` | `start_coordinate?`, `coordinate` |
 | `computer_left_mouse_down`, `computer_left_mouse_up` | `coordinate?` |
-| `computer_scroll` | `coordinate?`, `scroll_direction` (`up`/`down`/`left`/`right`), `scroll_amount`, `text?` |
+| `computer_scroll` | `coordinate?`, `scroll_direction` (`up`/`down`/`left`/`right`), `scroll_amount?` (1–50, default 5), `text?` |
 | `computer_type` | `text` |
 | `computer_key` | `text`: xdotool-style, e.g. `"Return"`, `"ctrl+s"`, `"cmd+shift+t"`, `"ctrl+a Delete"` |
 | `computer_hold_key` | `text`, `duration` (seconds, ≤ 10) |
 | `computer_wait` | `duration` (seconds, ≤ 30) |
 | `computer_cursor_position` | – |
+| `computer_open_app` | `name`: an installed app, e.g. `"Calculator"`. Opens it or, on macOS, switches to it if it is running |
 
 All coordinates are pixels in the latest screenshot. The server maps them to
 the OS coordinate space: on Retina Macs, screenshot pixels → points, and
 downscaled screenshots → full resolution. Failures come back as tool errors
-(`isError: true`) with a message the model can act on.
+(`isError: true`) with a message the model can act on. Arguments that a tool
+doesn't have are refused, so that a misspelled `coordinate` can't turn into a
+click wherever the pointer is.
+
+Agents can send several calls together, such as a click, text and a
+screenshot. A screenshot or zoom soon after an action waits until the screen
+has reacted: at least 0.4 seconds, and then until nothing moves, at most 1.5.
+Results of screenshots, text and keys say which window is in front, if the
+system tells.
+
+`computer_open_app` takes the name of an app and nothing else: no paths, files or
+arguments. It doesn't work on Windows yet.
 
 ## Safety model
 
