@@ -14,11 +14,10 @@ unless the user says otherwise for that one.
   - there are no merge conflicts, unresolved review comments or requested
     changes.
 
-The `presubmit` jobs are required checks on `main`, and a branch must be up to
-date with `main` to merge, so GitHub's own auto-merge (squash) waits for them.
-Two gaps to cover yourself:
+The `presubmit` jobs are required checks in the `default` ruleset for `main`,
+and a branch must be up to date with `main` to merge, so GitHub's own
+auto-merge (squash) waits for them. Nobody can bypass it, admins included.
 
-- A job you add or rename in `presubmit.yml` isn't required until the branch
-  protection for `main` lists its new name. Check that job before merging, and
-  ask the user to update the list. A renamed job blocks every merge until then.
-- Admins can bypass the checks. Never use that to merge past one.
+A job you add or rename in `presubmit.yml` isn't required until that ruleset
+lists its new name. Check that job before merging, and ask the user to update
+the list. A renamed job blocks every merge until then.
