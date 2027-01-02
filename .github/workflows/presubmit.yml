@@ -175,6 +175,17 @@ jobs:
             | grep anycomputer
           # E.g. "could not register the pause hotkey".
           if grep "could not" app.log; then exit 1; fi
+      # Programs that a job starts already have them. But an MCP client opens the
+      # app through macOS, and then it needs its own.
+      - name: Give the app the permissions that it asks people for
+        run: |
+          sudo sqlite3 -header "/Library/Application Support/com.apple.TCC/TCC.db" "
+            CREATE TEMP TABLE granted AS SELECT * FROM access WHERE client_type = 1 AND auth_value = 2
+              GROUP BY service, indirect_object_identifier;
+            UPDATE granted SET client = 'dev.anyuse.anycomputer', client_type = 0, csreq = NULL;
+            INSERT OR REPLACE INTO access SELECT * FROM granted;
+            SELECT service, client FROM access ORDER BY client;"
+          sudo pkill -x tccd || true
       # Drives the runner's real pointer and keyboard, through the CLI and the app.
       - name: End-to-end test on the desktop
         run: ANYCOMPUTER_APP="$PWD/anycomputer.app/Contents/MacOS/anycomputer-app" tests/desktop --ignored
@@ -182,14 +193,8 @@ jobs:
         run: |
           npm install --no-audit --no-fund --prefix mcpb-tools @anthropic-ai/mcpb@2.1.2
           node scripts/test-mcpb.mjs mcpb-tools dist/anycomputer.mcpb
-          # Only what this shell starts has the runner's permission to record the
-          # screen, so the app can't be left for the extension to open.
           mv anycomputer.app /Applications/
-          folder=/Applications/anycomputer.app/Contents/MacOS
-          "$folder/anycomputer-app" &
-          trap 'kill $!' EXIT
-          sleep 10
-          node scripts/test-mcpb.mjs mcpb-tools dist/anycomputer.mcpb "$folder/anycomputer"
+          node scripts/test-mcpb.mjs mcpb-tools dist/anycomputer.mcpb /Applications/anycomputer.app/Contents/MacOS/anycomputer
 
   linux:
     runs-on: ubuntu-24.04
@@ -269,6 +274,10 @@ jobs:
             | grep anycomputer
           # E.g. "could not register the pause hotkey".
           if grep "could not" app.log; then exit 1; fi
+      - name: Check that the binary starts the app and passes calls on
+        run: |
+          ANYCOMPUTER_APP="$(cygpath -w "$PWD/target/release/anycomputer-app.exe")" \
+            cargo test -p anycomputer-cli --test windows_desktop -- --ignored stdio_goes_through_the_app
       - name: Package
         run: |
           mkdir -p dist
@@ -327,9 +336,6 @@ jobs:
           node scripts/test-mcpb.mjs mcpb-tools dist/anycomputer.mcpb
           # Not in the usual folder, which the extension would find anyway.
           MSYS2_ARG_CONV_EXCL='*' app-dist/*-setup.exe /S '/D=C:\Apps\anycomputer'
-          /c/Apps/anycomputer/anycomputer-app.exe &
-          trap 'kill $!' EXIT
-          sleep 10
           node scripts/test-mcpb.mjs mcpb-tools dist/anycomputer.mcpb 'C:\Apps\anycomputer\anycomputer.exe'
 
   # An old version of the app and the CLI updates itself to a new one.

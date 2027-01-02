@@ -1,10 +1,13 @@
-//! Headless server: `anycomputer stdio` for local MCP clients that
-//! launch servers as subprocesses (Claude Code, Codex, Claude Desktop), or
-//! `anycomputer http` for clients that connect over Streamable HTTP.
+//! `anycomputer stdio` is for local MCP clients that launch servers as
+//! subprocesses (Claude Code, Codex, Claude Desktop). It passes their calls on to
+//! the desktop app, which it starts if needed. With `--standalone`, it controls
+//! the computer by itself, and so does `anycomputer http`, a headless server for
+//! clients that connect over Streamable HTTP.
 //! `anycomputer update` replaces the executable with the latest release, unless
 //! it is the one inside the app, which the app updates.
 //! `anycomputer extension` is for the extension for Claude Desktop.
 
+mod app;
 mod extension;
 mod update;
 #[cfg(any(windows, test))]
@@ -14,10 +17,10 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anycomputer_mcp::{ComputerUseServer, http};
+use anycomputer_mcp::{Bridge, ComputerUseServer, http};
 use anycomputer_platform::{Controller, DisplaySelector, LocalComputer, ScreenshotBounds};
-use clap::{Parser, Subcommand};
-use rmcp::ServiceExt;
+use clap::{Args, Parser, Subcommand};
+use rmcp::{ServerHandler, ServiceExt};
 use tokio_util::sync::CancellationToken;
 
 /// How long calls may still run after the client closes our input.
@@ -28,31 +31,27 @@ const FINISH_CALLS: Duration = Duration::from_secs(1);
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
-    /// Display to control (index into the OS display list). Default: primary.
-    #[arg(long, global = true)]
-    display: Option<usize>,
-    /// Largest screenshot width sent to the model.
-    #[arg(long, global = true, default_value_t = 1920)]
-    max_width: u32,
-    /// Largest screenshot height sent to the model.
-    #[arg(long, global = true, default_value_t = 1080)]
-    max_height: u32,
-    /// Don't pause when the pointer is moved by someone else between actions.
-    #[arg(long, global = true)]
-    no_takeover_detection: bool,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Speak MCP over stdin/stdout (default).
-    Stdio,
-    /// Serve MCP over Streamable HTTP at http://127.0.0.1:<port>/mcp.
+    /// Speak MCP over stdin/stdout, and let the anycomputer app carry it out (default).
+    Stdio {
+        /// Control the computer without the app: no pause button, log or frame around the screen.
+        #[arg(long)]
+        standalone: bool,
+        #[command(flatten)]
+        options: Options,
+    },
+    /// Serve MCP over Streamable HTTP at http://127.0.0.1:<port>/mcp, without the app.
     Http {
-        #[arg(long, default_value_t = 8765)]
+        #[arg(long, default_value_t = http::APP_PORT)]
         port: u16,
         /// Bearer token clients must send. Default: a fresh random one, printed at startup.
         #[arg(long, env = "ANYCOMPUTER_TOKEN")]
         token: Option<String>,
+        #[command(flatten)]
+        options: Options,
     },
     /// Update this executable to the latest release.
     Update,
@@ -65,6 +64,23 @@ enum Command {
     WindowsPath { action: windows_path::Action },
 }
 
+/// How to control the computer without the app.
+#[derive(Args, Default, PartialEq)]
+struct Options {
+    /// Display to control (index into the OS display list). Default: primary.
+    #[arg(long)]
+    display: Option<usize>,
+    /// Largest screenshot width sent to the model. Default: 1920.
+    #[arg(long)]
+    max_width: Option<u32>,
+    /// Largest screenshot height sent to the model. Default: 1080.
+    #[arg(long)]
+    max_height: Option<u32>,
+    /// Don't pause when the pointer is moved by someone else between actions.
+    #[arg(long)]
+    no_takeover_detection: bool,
+}
+
 enum Transport {
     Stdio,
     Http { port: u16, token: Option<String> },
@@ -73,7 +89,9 @@ enum Transport {
 fn main() -> anyhow::Result<()> {
     // Logs go to stderr: stdout carries the MCP protocol in stdio mode.
     tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,rmcp=warn".into()),
+        )
         .with_writer(std::io::stderr)
         .init();
 
@@ -81,6 +99,13 @@ fn main() -> anyhow::Result<()> {
     if let Some(Command::Extension) = cli.command {
         extension::hand_over();
     }
+
+    // For every HTTP client, as `update` needs TLS. Fails only if there is one
+    // already. The downloads are public, so they don't need the post-quantum
+    // algorithms that this provider lacks; the one that has them needs more tools
+    // to build.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
 
     // On macOS some input calls (keyboard-layout lookups) must run on the
     // main thread, so the main thread services the main dispatch queue and
@@ -125,17 +150,23 @@ async fn stop_signal() {
 }
 
 async fn serve(cli: Cli) -> anyhow::Result<()> {
-    let transport = match cli.command.unwrap_or(Command::Stdio) {
-        Command::Update => return update::run().await,
+    let (transport, options) = match cli.command {
+        Some(Command::Update) => return update::run().await,
         #[cfg(windows)]
-        Command::WindowsPath { action } => return windows_path::run(action),
-        // The extension gets here only if the app couldn't take over.
-        Command::Stdio | Command::Extension => Transport::Stdio,
-        Command::Http { port, token } => Transport::Http { port, token },
+        Some(Command::WindowsPath { action }) => return windows_path::run(action),
+        Some(Command::Http { port, token, options }) => (Transport::Http { port, token }, options),
+        Some(Command::Stdio { standalone: true, options }) => (Transport::Stdio, options),
+        Some(Command::Stdio { standalone: false, options }) => return bridge(options).await,
+        // The extension gets here only if the installed app couldn't take over.
+        Some(Command::Extension) | None => return bridge(Options::default()).await,
     };
-    let display = cli.display.map_or(DisplaySelector::Primary, DisplaySelector::Index);
-    let bounds = ScreenshotBounds { max_width: cli.max_width, max_height: cli.max_height };
-    let controller = Arc::new(Controller::new(!cli.no_takeover_detection));
+    let display = options.display.map_or(DisplaySelector::Primary, DisplaySelector::Index);
+    let default = ScreenshotBounds::default();
+    let bounds = ScreenshotBounds {
+        max_width: options.max_width.unwrap_or(default.max_width),
+        max_height: options.max_height.unwrap_or(default.max_height),
+    };
+    let controller = Arc::new(Controller::new(!options.no_takeover_detection));
     let computer = Arc::new(LocalComputer::new(display, bounds, controller, None));
     let server = ComputerUseServer::new(computer.clone());
     let result = serve_over(transport, server).await;
@@ -143,25 +174,43 @@ async fn serve(cli: Cli) -> anyhow::Result<()> {
     result
 }
 
+/// Pass everything on to the app.
+async fn bridge(options: Options) -> anyhow::Result<()> {
+    // Rather than ignore them: the app has settings of its own.
+    anyhow::ensure!(
+        options == Options::default(),
+        "--display, --max-width, --max-height and --no-takeover-detection only \
+         work with --standalone, as the app controls the computer otherwise"
+    );
+    let bridge = Bridge::new(app::app()?);
+    let close = bridge.close();
+    let result = serve_stdio(bridge).await;
+    close.await;
+    result
+}
+
+async fn serve_stdio(server: impl ServerHandler) -> anyhow::Result<()> {
+    // Pass the input through a pipe, to see when the client closes it: rmcp then
+    // lets running calls go on for 5 seconds, which is long for an agent that
+    // nobody is connected to any more.
+    let (mut pipe, input) = tokio::io::duplex(64 * 1024);
+    let client_gone = tokio::spawn(async move {
+        let _ = tokio::io::copy(&mut tokio::io::stdin(), &mut pipe).await;
+        drop(pipe);
+        tokio::time::sleep(FINISH_CALLS).await;
+    });
+    let running = server.serve((input, tokio::io::stdout())).await?;
+    tokio::select! {
+        stopped = running.waiting() => { stopped?; }
+        _ = client_gone => {}
+        _ = stop_signal() => {}
+    }
+    Ok(())
+}
+
 async fn serve_over(transport: Transport, server: ComputerUseServer) -> anyhow::Result<()> {
     match transport {
-        Transport::Stdio => {
-            // Pass the input through a pipe, to see when the client closes it:
-            // rmcp then lets running calls go on for 5 seconds, which is long
-            // for an agent that nobody is connected to any more.
-            let (mut pipe, input) = tokio::io::duplex(64 * 1024);
-            let client_gone = tokio::spawn(async move {
-                let _ = tokio::io::copy(&mut tokio::io::stdin(), &mut pipe).await;
-                drop(pipe);
-                tokio::time::sleep(FINISH_CALLS).await;
-            });
-            let running = server.serve((input, tokio::io::stdout())).await?;
-            tokio::select! {
-                stopped = running.waiting() => { stopped?; }
-                _ = client_gone => {}
-                _ = stop_signal() => {}
-            }
-        }
+        Transport::Stdio => serve_stdio(server).await?,
         Transport::Http { port, token } => {
             let token = token.unwrap_or_else(|| {
                 let t = http::generate_token();

@@ -1,7 +1,8 @@
 // Check the extension for Claude Desktop on this system: unpack it and start
 // the server with the code that Claude Desktop uses for that, then ask it for
 // its tools and a screenshot. With the app installed, its executable has to be
-// what runs. Without it, the screenshot has to fail and say what to do.
+// what runs, and has to open the app. Without it, the screenshot has to fail and
+// say what to do.
 //
 //   npm install --prefix <folder> @anthropic-ai/mcpb@2.1.2
 //   node scripts/test-mcpb.mjs <folder> <.mcpb file> [<the installed app's executable>]

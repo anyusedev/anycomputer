@@ -4,6 +4,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
+use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -34,15 +35,24 @@ enum Transport {
 }
 
 impl Client {
-    /// Start the `anycomputer` binary and talk to it over stdio.
+    /// Start the `anycomputer` binary without the app, and talk to it over stdio.
     pub fn stdio(args: &[&str]) -> Self {
-        let mut server = Command::new(env!("CARGO_BIN_EXE_anycomputer"))
-            .arg("stdio")
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_anycomputer"));
+        command.args(["stdio", "--standalone"]).args(args);
+        Self::start(command)
+    }
+
+    /// Start the `anycomputer` binary, which passes calls on to the app that
+    /// `ANYCOMPUTER_APP` names.
+    pub fn through_app(data: &Path) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_anycomputer"));
+        // Where the app keeps its data, on Linux.
+        command.arg("stdio").env("XDG_DATA_HOME", data);
+        Self::start(command)
+    }
+
+    fn start(mut command: Command) -> Self {
+        let mut server = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let (stdin, stdout) = (server.stdin.take(), BufReader::new(server.stdout.take().unwrap()));
         Self::initialize(Transport::Stdio { stdin, stdout }, Some(server))
     }

@@ -9,6 +9,8 @@
 //! * Updates itself while no agent is active.
 //!
 //! Closing the window hides it; the server keeps running until Quit.
+//!
+//! `anycomputer stdio` starts it with `--background` when an MCP client needs it.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -20,18 +22,20 @@ mod updates;
 
 use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anycomputer_mcp::{ComputerUseServer, http};
+use anycomputer_mcp::ComputerUseServer;
+use anycomputer_mcp::http::{self, APP_PORT, APP_TOKEN_FILE};
 use anycomputer_platform::{
     ActionGuard, Controller, DisplaySelector, Event, LocalComputer, PauseReason, Permissions, ScreenshotBounds,
 };
 use serde::Serialize;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
+use tauri::utils::config::BundleType;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent, Wry};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tokio_util::sync::CancellationToken;
@@ -39,7 +43,6 @@ use tokio_util::sync::CancellationToken;
 use settings::SettingsFile;
 use updates::Updates;
 
-const PORT: u16 = 8765;
 /// Pauses agent control from anywhere. Command on macOS, Ctrl on Linux.
 #[cfg(not(windows))]
 const PAUSE_HOTKEY: &str = "CmdOrCtrl+Shift+Escape";
@@ -50,6 +53,8 @@ const RECENT_EVENTS: usize = 200;
 /// How long agents must have done nothing before a change that only the person
 /// may make counts as theirs.
 const NOT_AN_AGENT: Duration = Duration::from_secs(1);
+/// Start without showing the window or taking the focus.
+const BACKGROUND: &str = "--background";
 
 struct AppState {
     controller: Arc<Controller>,
@@ -91,6 +96,8 @@ struct Snapshot {
     pause_on_mouse_move: bool,
     url: String,
     token: String,
+    /// The binary that MCP clients can start, if this app comes with it.
+    command: Option<PathBuf>,
     hotkey: &'static str,
     server_error: Option<String>,
     hotkey_error: Option<String>,
@@ -107,8 +114,9 @@ fn get_state(app: AppHandle, state: State<'_, AppState>) -> Snapshot {
         paused: state.controller.is_paused(),
         paused_by_mouse: state.controller.pause_reason() == Some(PauseReason::Takeover),
         pause_on_mouse_move: state.settings.get().pause_on_mouse_move,
-        url: format!("http://127.0.0.1:{PORT}/mcp"),
+        url: format!("http://127.0.0.1:{APP_PORT}/mcp"),
         token: state.token.clone(),
+        command: bridge_command(),
         hotkey: PAUSE_HOTKEY,
         server_error: state.server_error.lock().unwrap().clone(),
         hotkey_error: state.hotkey_error.clone(),
@@ -117,6 +125,19 @@ fn get_state(app: AppHandle, state: State<'_, AppState>) -> Snapshot {
         recent: state.recent.lock().unwrap().iter().cloned().collect(),
         version: app.package_info().version.to_string(),
         update: state.updates.status(),
+    }
+}
+
+/// What MCP clients run, followed by `stdio`. It is next to this executable.
+fn bridge_command() -> Option<PathBuf> {
+    let bridge = std::env::current_exe().ok()?.with_file_name(format!("anycomputer{}", std::env::consts::EXE_SUFFIX));
+    if !bridge.exists() {
+        return None;
+    }
+    // An AppImage is only mounted while it runs. It passes `stdio` on.
+    match tauri::utils::platform::bundle_type() {
+        Some(BundleType::AppImage) => std::env::var_os("APPIMAGE").map(PathBuf::from),
+        _ => Some(bridge),
     }
 }
 
@@ -207,23 +228,24 @@ fn window_rect(w: &tauri::WebviewWindow) -> Option<(i32, i32, i32, i32)> {
 }
 
 /// Read the saved token, or create one readable only by this user.
-fn load_or_create_token(dir: &Path) -> anyhow::Result<String> {
-    let path = dir.join("token");
-    if let Ok(t) = std::fs::read_to_string(&path) {
+fn load_or_create_token(path: &Path) -> anyhow::Result<String> {
+    if let Ok(t) = std::fs::read_to_string(path) {
         let t = t.trim().to_string();
         if t.len() >= 32 {
             return Ok(t);
         }
     }
-    std::fs::create_dir_all(dir)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
     let token = http::generate_token();
-    std::fs::write(&path, &token)?;
+    std::fs::write(path, &token)?;
     // On Windows the app data directory is in the user's profile, which other
     // (non-administrator) users can't read.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     }
     Ok(token)
 }
@@ -349,7 +371,8 @@ fn hand_over_to_binary() {
     use tauri::utils::{config::BundleType, platform::bundle_type};
 
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args.is_empty() || bundle_type() != Some(BundleType::AppImage) {
+    // The binary starts it with BACKGROUND.
+    if args.is_empty() || args == [BACKGROUND] || bundle_type() != Some(BundleType::AppImage) {
         return;
     }
     let error = match std::env::current_exe() {
@@ -364,13 +387,30 @@ fn main() {
     #[cfg(target_os = "linux")]
     hand_over_to_binary();
     tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,rmcp=warn".into()),
+        )
         .init();
 
     let controller = Arc::new(Controller::new(true));
     let hotkey_controller = controller.clone();
+    let background = std::env::args().any(|arg| arg == BACKGROUND);
+    #[cfg(target_os = "macos")]
+    let started = std::time::Instant::now();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Several MCP clients may start it at once, and the person may open it while
+    // it runs in the background. macOS takes care of that itself.
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
+        if !args.iter().any(|arg| arg == BACKGROUND) {
+            show_window(app);
+        }
+    }));
+    #[cfg(target_os = "macos")]
+    let builder = builder.activate_ignoring_other_apps(!background);
+
+    builder
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
@@ -382,7 +422,7 @@ fn main() {
         .setup(move |app| {
             let handle = app.handle().clone();
             let data_dir = app.path().app_data_dir()?;
-            let token = load_or_create_token(&data_dir)?;
+            let token = load_or_create_token(&app.path().data_dir()?.join(APP_TOKEN_FILE))?;
             let settings = Arc::new(SettingsFile::load(&data_dir));
             controller.set_takeover_detection(settings.get().pause_on_mouse_move);
             if settings.get().paused {
@@ -471,7 +511,7 @@ fn main() {
             let cancel = state.cancel.clone();
             let err_handle = handle.clone();
             let server = tauri::async_runtime::spawn(async move {
-                let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, PORT));
+                let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, APP_PORT));
                 if let Err(e) = http::serve(addr, server, token, cancel).await {
                     tracing::error!("MCP server stopped: {e:#}");
                     *error_slot.lock().unwrap() = Some(format!("MCP server stopped: {e:#}"));
@@ -483,9 +523,12 @@ fn main() {
             app.manage(state);
             build_tray(&handle)?;
             // Hidden in tauri.conf.json, so that it doesn't flash up after an update.
-            if settings.get().start_hidden {
-                let _ = settings.update(|s| s.start_hidden = false);
-            } else {
+            // The window says which permissions are missing.
+            let permitted = anycomputer_platform::permissions().is_none_or(|p| p.accessibility && p.screen_recording);
+            // The arguments stay the same when an update restarts the app.
+            let hidden = settings.get().start_hidden.unwrap_or(background && permitted);
+            let _ = settings.update(|s| s.start_hidden = None);
+            if !hidden {
                 show_window(&handle);
             }
             tauri::async_runtime::spawn(async move { updates.run().await });
@@ -502,7 +545,15 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("error while starting the app")
-        .run(|app, event| {
+        .run(move |app, event| {
+            // The person opened it while it was running. Or a second MCP client
+            // did at the same time as the one that started it.
+            #[cfg(target_os = "macos")]
+            if let RunEvent::Reopen { .. } = event
+                && !(background && started.elapsed() < std::time::Duration::from_secs(10))
+            {
+                show_window(app);
+            }
             if let RunEvent::Exit = event {
                 if let Some(state) = app.try_state::<AppState>() {
                     state.save_paused();

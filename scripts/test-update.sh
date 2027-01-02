@@ -31,7 +31,7 @@ cleanup() {
     windows) taskkill //F //IM anycomputer-app.exe >/dev/null 2>&1 || true ;;
     *) pkill -x anycomputer-app || true ;;
   esac
-  kill "${web:-}" $(cat "$work/input" "$work/other-input" 2>/dev/null) 2>/dev/null || true
+  kill "${web:-}" $(cat "$work/input" "$work/new-input" "$work/other-input" 2>/dev/null) 2>/dev/null || true
   # `build` changes the version in these.
   cp "$work/Cargo.toml" "$work/Cargo.lock" .
   [ $status = 0 ] || { echo "--- app log"; cat "$work/app.log" 2>/dev/null; }
@@ -260,8 +260,22 @@ cp "$work/good.json" "$latest"
 # Once no agent is active, it becomes the new version, by way of the one that
 # changed the keys. Control was paused before, so it still is.
 # An AI tool has the CLI open all the while, which neither stops the update nor gets
-# stopped by it.
-(sleep 900 & echo $! > "$work/input"; wait) | "$binary" stdio > "$work/server.log" 2>&1 &
+# stopped by it. Afterwards, it still reaches the app.
+requests() { # <process to stop with>
+  echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}'
+  echo '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+  until [ -e "$work/updated" ]; do kill -0 "$1" 2>/dev/null || return 0; sleep 1; done
+  echo '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"computer_cursor_position","arguments":{}}}'
+}
+expect_paused() { # <output of the CLI>: wait for the app's answer to the tool call
+  for _ in $(seq 40); do
+    if grep '"id":2.*paused' "$1"; then return; fi
+    sleep 1
+  done
+  cat "$1"
+  return 1
+}
+(sleep 900 & echo $! > "$work/input"; requests $!; wait) | "$binary" stdio > "$work/server.log" 2>&1 &
 server=$!
 if [ $os = windows ]; then
   # The person took the folder off the PATH, which updates have to respect.
@@ -275,9 +289,18 @@ grep "Installing.*$change" "$work/app.log"
 act > "$work/reply"
 grep -i "paused" "$work/reply"
 "$binary" --version | grep -F "$new"
-kill -0 $server || { cat "$work/server.log"; exit 1; }
+touch "$work/updated"
+expect_paused "$work/server.log"
+kill -0 $server
 if [ $os = macos ]; then codesign --verify --strict --deep "$work/app/anycomputer.app"; fi
 echo "Updated from $old to $new by way of $change, and still paused."
+
+# If the app isn't running, the CLI inside it starts it.
+stop_app
+(sleep 900 & echo $! > "$work/new-input"; requests $!; wait) | "$binary" stdio > "$work/new-server.log" 2>&1 &
+expect_paused "$work/new-server.log"
+connect "$new"
+echo "Started by the CLI."
 
 if [ $os = windows ]; then
   [ "$(user_path)" = "$path_before" ]
