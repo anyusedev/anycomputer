@@ -292,3 +292,20 @@ jobs:
           xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session scripts/test-update.sh
       - if: runner.os != 'Linux'
         run: scripts/test-update.sh
+
+  # The only check that `main` requires: every other job has to be in `needs`.
+  # It always runs, as GitHub counts a required check that is skipped as passed.
+  all-passed:
+    if: always()
+    needs: [protocol, check, macos, macos-versions, linux, windows, mcpb, mcpb-test, update]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          missing=$(yq -r '.jobs | keys | .[]' .github/workflows/presubmit.yml \
+            | jq -rR --argjson needs "$NEEDS" '. as $job | select($job != "all-passed" and ($needs | has($job) | not))')
+          [ -z "$missing" ] || { echo "::error::Add to the needs of all-passed:" $missing; exit 1; }
+          jq -e 'all(.[]; .result == "success")' <<< "$NEEDS"
