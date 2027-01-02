@@ -28,6 +28,8 @@ copy() { # puts its input on the clipboard, but not on other devices or in clipb
     board.setStringForType("", "org.nspasteboard.ConcealedType");' >/dev/null
 }
 clear_clipboard() { pbcopy < /dev/null; }
+# Whatever happens from then on, the line doesn't stay there.
+clear_clipboard_at_exit() { trap 'rm -rf "$work"; clear_clipboard' EXIT; }
 ask() { # <text>: wait for the person
   osascript -e 'on run {message}' \
     -e 'display dialog message with title "anycomputer update keys" buttons {"Cancel", "Done"} default button "Done"' \
@@ -35,6 +37,7 @@ ask() { # <text>: wait for the person
 }
 check() { # <file with public keys>: signs something with the line on the clipboard, and leaves the line in $secret
   secret=$(pbpaste | tr -d '[:space:]')
+  [[ $secret != *$secret_prefix* ]] || clear_clipboard_at_exit
   unpack_secret "$secret" "$work" 2>/dev/null || fail "Copy the password of the entry in Passwords, and try again."
   echo test > "$work/test"
   sign "$work" "$work/test" 0.0.0 2>/dev/null || fail "The line on the clipboard is damaged."
@@ -49,7 +52,7 @@ case ${1:-} in
     [ ! -f $public ] || public=scripts/next-update-keys.pub
     [ ! -f $public ] || fail "There already are new keys: $public"
     new_keys "$work"
-    trap 'rm -rf "$work"; clear_clipboard' EXIT
+    clear_clipboard_at_exit
     copy < "$work/secret.txt"
     open -a Passwords
     ask "In Passwords, add a new password:
@@ -67,12 +70,10 @@ Save it, then click Done."
     echo "Passwords has the new update keys, and they sign correctly. Their public halves are in $public" ;;
   check)
     check scripts/update-keys.pub
-    clear_clipboard
     echo "These are the right update keys, and they sign correctly." ;;
   upload)
     check scripts/update-keys.pub
     printf %s "$secret" | gh secret set UPDATE_KEYS --repo anyusedev/anycomputer --env release
-    clear_clipboard
     echo "GitHub has the update keys, and they sign correctly." ;;
   *) fail "usage: scripts/update-keys.sh new | check | upload" ;;
 esac
