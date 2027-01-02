@@ -17,7 +17,8 @@ use enigo::{Enigo, Key, NewConError, Settings};
 use super::{Control, Os, Permission, Permissions};
 
 mod apps;
-mod front_window;
+mod elements;
+mod window_list;
 
 pub(crate) struct MacOs;
 
@@ -86,8 +87,19 @@ impl Os for MacOs {
         apps::open(app)
     }
 
+    type Element = elements::Handle;
+
+    fn elements(window: u32, part: Part) -> Result<Contents<Self::Element>, Error> {
+        Self::check_input()?;
+        elements::elements(window, part)
+    }
+
+    fn press(element: &Self::Element) -> Result<Pressed, Error> {
+        elements::press(element)
+    }
+
     fn front_window() -> Option<Window> {
-        front_window::front_window()
+        window_list::front_window().map(Into::into)
     }
 
     fn check_input() -> Result<(), Error> {
@@ -267,6 +279,7 @@ use std::time::Duration;
 
 use crate::Error;
 use crate::apps::App;
+use crate::elements::{Contents, Part, Pressed};
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {

@@ -12,6 +12,7 @@ To connect an agent, pick one:
 When using the tools:
 
 - Take a `computer_screenshot` first. All coordinates are pixels in the latest screenshot.
+- On macOS, click buttons, links, fields and menu items by name with `computer_click_on`, and list them with `computer_find`. Neither needs a screenshot.
 - Open apps with `computer_open_app`. Send steps that don't depend on what you see next together, and end with a screenshot, which waits until the screen has reacted.
 - Control pauses when the person moves the pointer or pauses it. Every action is then refused, so stop and ask them instead of retrying. They resume in the app; without the app there is no resume, so the server has to be restarted. People who move the pointer to approve actions can turn that off in the app's window.
 - If a tool says that the app isn't running, ask the person to open it. They may have quit it to stop you.

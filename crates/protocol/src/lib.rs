@@ -18,7 +18,7 @@ pub mod v1 {
 use v1::in_window::Action as InWindowAction;
 use v1::perform_request::Action;
 use v1::perform_response::Result as Outcome;
-use v1::{Image, PerformRequest, PerformResponse, TypeText, Window};
+use v1::{Element, Image, PerformRequest, PerformResponse, Point, TypeText, Window};
 
 /// The names of all actions in this version of the protocol.
 pub const ACTIONS: &[&str] = include!(concat!(env!("OUT_DIR"), "/actions.rs"));
@@ -73,6 +73,34 @@ impl fmt::Debug for Image {
 impl fmt::Debug for Window {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Window({:?})", self.app)
+    }
+}
+
+/// Without the name and the value, for the same reason.
+impl fmt::Debug for Element {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Element({} {})", self.kind, self.id)
+    }
+}
+
+/// In one line, for agents. The name and the value are quoted, as they are the
+/// app's words.
+impl fmt::Display for Element {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.id, self.kind)?;
+        if !self.name.is_empty() {
+            write!(f, " {:?}", self.name)?;
+        }
+        if !self.value.is_empty() {
+            write!(f, " = {:?}", self.value)?;
+        }
+        if let Some(Point { x, y }) = self.at {
+            write!(f, " at [{x}, {y}]")?;
+        }
+        if self.disabled {
+            write!(f, " (disabled)")?;
+        }
+        Ok(())
     }
 }
 

@@ -65,6 +65,8 @@ message PerformRequest {
     GetCursorPosition get_cursor_position = 12;
     GetInfo get_info = 13;
     OpenApp open_app = 14;
+    FindElements find_elements = 15;
+    ClickElement click_element = 16;
     ListWindows list_windows = 17;
     InWindow in_window = 18;
   }
@@ -78,7 +80,9 @@ message PerformResponse {
     CursorPosition cursor_position = 3;
     Error error = 4;
     Info info = 5;
-    Windows windows = 7;
+    Elements elements = 6;
+    ClickedElement clicked_element = 7;
+    Windows windows = 8;
   }
 }
 
@@ -244,6 +248,65 @@ message InWindow {
   }
 }
 
+// List the buttons, fields, texts and other elements of a window, as its app
+// describes them to assistive software. Some apps describe little or nothing.
+// Returns Elements.
+message FindElements {
+  // The id of a window. 0: the window in front.
+  uint32 window = 1;
+  // Only elements with this in their name or value, or of this kind. Empty: all
+  // that are in view. If nothing in the window fits, the menus of its app are
+  // searched too.
+  string text = 2;
+}
+
+// Press an element, without moving the pointer if its app allows that. Returns
+// ClickedElement. Answers CODE_INVALID_ARGUMENT, and presses nothing, if no
+// element or more than one fits.
+message ClickElement {
+  // The id of a window. 0: the window in front. Ignored with an id below.
+  uint32 window = 1;
+  // Required.
+  oneof element {
+    // From an earlier answer. Refused if the element is gone, or if the computer
+    // has told of very many others since.
+    uint32 id = 2;
+    // The whole name, in any case, such as "Save". Dots at its end don't matter.
+    string name = 3;
+  }
+}
+
+message Elements {
+  Window window = 1;
+  repeated Element elements = 2;
+  // Whether there are more than these.
+  bool more = 3;
+}
+
+// Names and values come from the app: see Window.
+message Element {
+  // Never used for another element again until the computer restarts.
+  uint32 id = 1;
+  // For people and agents, such as "button", "text field" or "menu item".
+  string kind = 2;
+  // May be empty, and may be cut short.
+  string name = 3;
+  // What a field holds, or "on" or "off". Empty if it has none. Never the
+  // contents of a password field.
+  string value = 4;
+  // Its middle. Missing if it isn't in view on the display that agents see. If
+  // the window is covered, something else is at that place.
+  Point at = 5;
+  // Whether the app doesn't let it be used at the moment.
+  bool disabled = 6;
+}
+
+message ClickedElement {
+  Element element = 1;
+  // Whether it took the real pointer.
+  bool moved_pointer = 2;
+}
+
 // The action was carried out.
 message Done {
   // For keys and text: the window that was in front just before, which most
@@ -261,6 +324,7 @@ message Window {
   // May be empty, and may be cut short.
   string title = 2;
   // Names the window for as long as it is open. 0 if unknown.
+  // To name this window in other actions. 0 if the computer has none for it.
   uint32 id = 3;
 }
 

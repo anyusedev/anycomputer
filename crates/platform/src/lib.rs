@@ -15,6 +15,7 @@
 mod apps;
 mod audit;
 mod controller;
+mod elements;
 mod error;
 mod input;
 mod keys;

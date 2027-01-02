@@ -38,6 +38,8 @@ use crate::Error;
 pub(crate) struct Windows;
 
 impl Os for Windows {
+    type Element = ();
+
     fn prepare_process() {
         become_dpi_aware();
     }

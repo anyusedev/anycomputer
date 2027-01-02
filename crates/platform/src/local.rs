@@ -8,9 +8,9 @@ use anycomputer_protocol::v1::in_window::Action as InWindowAction;
 use anycomputer_protocol::v1::perform_request::Action;
 use anycomputer_protocol::v1::perform_response::Result as Outcome;
 use anycomputer_protocol::v1::{
-    Button, CursorPosition, Done, HoldKeys, Image, InWindow, Info, LeftDrag, LeftMouseDown, LeftMouseUp, MouseMove,
-    OpenApp, PerformRequest, PerformResponse, Point, PressKeys, Region, ScrollDirection, TypeText, Window, Windows,
-    Zoom,
+    Button, ClickElement, ClickedElement, CursorPosition, Done, FindElements, HoldKeys, Image, InWindow, Info,
+    LeftDrag, LeftMouseDown, LeftMouseUp, MouseMove, OpenApp, PerformRequest, PerformResponse, Point, PressKeys,
+    Region, ScrollDirection, TypeText, Window, Windows, Zoom,
 };
 use anycomputer_protocol::{ACTIONS, Computer};
 use enigo::{Axis, Direction, Key};
@@ -18,6 +18,7 @@ use image::RgbaImage;
 use tokio::sync::Mutex;
 
 use crate::controller::{self, Controller};
+use crate::elements::{Elements, Pressed};
 use crate::input::Input;
 use crate::keys;
 use crate::os::{Current, OpenWindow, Os};
@@ -57,6 +58,7 @@ pub trait ActionGuard: Send + Sync {
 /// Controls this machine's screen, mouse and keyboard.
 pub struct LocalComputer {
     screen: Screen,
+    elements: Arc<Elements>,
     input: Input,
     controller: Arc<Controller>,
     guard: Option<Arc<dyn ActionGuard>>,
@@ -81,6 +83,7 @@ impl LocalComputer {
         Current::prepare_process();
         Self {
             screen: Screen::new(display, bounds),
+            elements: Default::default(),
             input: Input::default(),
             controller,
             guard,
@@ -152,8 +155,7 @@ impl LocalComputer {
     /// go there.
     async fn open_app(&self, name: String) -> Result<Outcome, Error> {
         const POLL: Duration = Duration::from_millis(50);
-        let app = tokio::task::spawn_blocking(move || apps::open(&name));
-        let app = app.await.map_err(|e| Error::Input(e.to_string()))??;
+        let app = blocking(move || apps::open(&name)).await?;
         let start = Instant::now();
         loop {
             let front_window = front_window();
@@ -165,11 +167,40 @@ impl LocalComputer {
         }
     }
 
+    /// Press an element. Its app does that if it can, so that the pointer stays
+    /// where it is.
+    async fn click_element(&self, click: ClickElement) -> Result<Outcome, Error> {
+        let wanted = click.element.ok_or_else(|| missing("element"))?;
+        self.settle().await;
+        let (elements, map) = (self.elements.clone(), self.screen.map()?);
+        let (element, pressed) = blocking(move || {
+            let target = elements.pick(&wanted, click.window, &map)?;
+            Ok((target.element, Current::press(&target.handle)?))
+        })
+        .await?;
+        let moved_pointer = match pressed {
+            Pressed::ByApp => false,
+            Pressed::NeedsClick(at) => {
+                self.guard_pointer(at, 1)?;
+                self.move_to(at).await?;
+                self.guard_pointer(at, 1)?;
+                self.input.click(enigo::Button::Left, 1, vec![]).await?;
+                self.sync_pointer().await;
+                true
+            }
+        };
+        Ok(Outcome::ClickedElement(ClickedElement { element: Some(element), moved_pointer }))
+    }
+
     /// Let the screen show the effect of the last action. Agents often send an
     /// action and a screenshot together, and apps take a moment to react:
     /// without this, the agent sees the old screen and thinks that the action
     /// did nothing. Agents that look at each result first never wait here.
-    async fn settle(&self, glimpse: impl Fn() -> Option<RgbaImage>) {
+    async fn settle(&self) {
+        self.settle_on(|| self.screen.glimpse()).await;
+    }
+
+    async fn settle_on(&self, glimpse: impl Fn() -> Option<RgbaImage>) {
         let input = *self.last_input.lock().unwrap();
         if let Some(input) = input {
             settled(input, glimpse).await;
@@ -185,7 +216,7 @@ impl LocalComputer {
         })?;
         match action {
             Action::Screenshot(_) => {
-                self.settle(|| Current::capture_window(&window).ok()).await;
+                self.settle_on(|| Current::capture_window(&window).ok()).await;
                 let (image, map) = self.screen.window_picture(&window)?;
                 self.pictures.lock().unwrap().insert(id, map);
                 return Ok(Outcome::Image(image));
@@ -232,22 +263,19 @@ impl LocalComputer {
         Current::check_desktop()?;
         match check(action)? {
             Action::Screenshot(_) => {
-                self.settle(|| self.screen.glimpse()).await;
+                self.settle().await;
                 let image = self.screen.screenshot()?;
                 return Ok(Outcome::Image(Image { front_window: front_window(), ..image }));
             }
             Action::Zoom(Zoom { region }) => {
                 let Region { left, top, right, bottom } = region.ok_or_else(|| missing("region"))?;
-                self.settle(|| self.screen.glimpse()).await;
+                self.settle().await;
                 return Ok(Outcome::Image(self.screen.zoom([left, top, right, bottom])?));
             }
             Action::GetInfo(_) => return Ok(info()),
             Action::ListWindows(_) => {
-                let windows = Current::windows()?.into_iter().map(|OpenWindow { id, app, title, .. }| Window {
-                    id,
-                    app: one_line(&app),
-                    title: one_line(&title),
-                });
+                let windows = Current::windows()?.into_iter();
+                let windows = windows.map(|OpenWindow { id, app, title, .. }| tidy(Window { id, app, title }));
                 return Ok(Outcome::Windows(Windows { windows: windows.collect() }));
             }
             Action::InWindow(InWindow { window, action }) => {
@@ -255,6 +283,14 @@ impl LocalComputer {
                 return self.in_window(window, action).await;
             }
             Action::OpenApp(OpenApp { name }) => return self.open_app(name).await,
+            Action::FindElements(FindElements { window, text }) => {
+                self.settle().await;
+                let (elements, map) = (self.elements.clone(), self.screen.map()?);
+                let mut found = blocking(move || elements.find(window, &text, &map)).await?;
+                found.window = found.window.map(tidy);
+                return Ok(Outcome::Elements(found));
+            }
+            Action::ClickElement(click) => return self.click_element(click).await,
             Action::GetCursorPosition(_) => {
                 let (x, y) = self.input.location().await?;
                 let point = self.screen.map()?.locate(x, y).map(|(x, y)| Point { x, y });
@@ -391,6 +427,11 @@ impl Computer for LocalComputer {
     }
 }
 
+/// Run something that waits for other processes.
+async fn blocking<T: Send + 'static>(run: impl FnOnce() -> Result<T, Error> + Send + 'static) -> Result<T, Error> {
+    tokio::task::spawn_blocking(run).await.map_err(|e| Error::Input(e.to_string()))?
+}
+
 /// Wait until the screen, as `glimpse` sees it, has reacted to the input.
 async fn settled<T: PartialEq>(input: Instant, glimpse: impl Fn() -> Option<T>) {
     if input.elapsed() >= MAX_SETTLE {
@@ -420,12 +461,15 @@ fn is_input(action: &Action) -> bool {
 
 /// The window in front, with its names fit for one line of text.
 fn front_window() -> Option<Window> {
-    let Window { app, title, id } = Current::front_window()?;
-    let window = Window { app: one_line(&app), title: one_line(&title), id };
+    let window = tidy(Current::front_window()?);
     (window != Window::default()).then_some(window)
 }
 
-fn one_line(name: &str) -> String {
+fn tidy(window: Window) -> Window {
+    Window { id: window.id, app: one_line(&window.app), title: one_line(&window.title) }
+}
+
+pub(crate) fn one_line(name: &str) -> String {
     let words = name.split(|c: char| c.is_whitespace() || c.is_control()).filter(|word| !word.is_empty());
     let line = words.collect::<Vec<_>>().join(" ");
     match line.char_indices().nth(MAX_TITLE) {
@@ -451,7 +495,10 @@ fn moves_pointer(action: &Action) -> bool {
         | Action::GetInfo(_)
         | Action::OpenApp(_)
         | Action::ListWindows(_)
-        | Action::InWindow(_) => false,
+        | Action::InWindow(_)
+        | Action::FindElements(_) => false,
+        // Maybe: see `press`.
+        Action::ClickElement(_) => true,
     }
 }
 

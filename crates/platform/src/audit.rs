@@ -1,7 +1,7 @@
 //! How actions appear in the audit log.
 
 use anycomputer_protocol::v1::perform_request::Action;
-use anycomputer_protocol::v1::{Button, InWindow, Point, Region};
+use anycomputer_protocol::v1::{Button, InWindow, Point, Region, click_element};
 use enigo::Key;
 
 use crate::{Error, keys};
@@ -35,6 +35,8 @@ pub fn name(action: &Action) -> &'static str {
             Some(action) => name(&action.clone().into()),
             None => "unknown",
         },
+        Action::FindElements(_) => "find",
+        Action::ClickElement(_) => "click_on",
     }
 }
 
@@ -45,6 +47,13 @@ pub fn detail(action: &Action) -> String {
         Action::Screenshot(_) | Action::GetCursorPosition(_) | Action::GetInfo(_) | Action::ListWindows(_) => {
             String::new()
         }
+        // Without the text, which may be private.
+        Action::FindElements(_) => String::new(),
+        Action::ClickElement(click) => match &click.element {
+            Some(click_element::Element::Name(name)) => name.chars().take(100).collect(),
+            Some(click_element::Element::Id(id)) => format!("element {id}"),
+            None => String::new(),
+        },
         Action::Zoom(zoom) => match zoom.region {
             Some(Region { left, top, right, bottom }) => format!("{:?}", [left, top, right, bottom]),
             None => String::new(),
