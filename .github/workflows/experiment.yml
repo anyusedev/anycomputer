@@ -1,0 +1,15 @@
+# Temporary: tries ways to act in a window behind another one.
+name: experiment
+on:
+  push:
+    branches: [claude/project-thread-0jw2i6]
+jobs:
+  try:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: experiment/run.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: out, path: experiment/out }
