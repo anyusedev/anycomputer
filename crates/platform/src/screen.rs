@@ -188,6 +188,13 @@ impl Screen {
         Ok((raw, map))
     }
 
+    /// What the display shows, to compare with a later one. Nothing if it can't
+    /// be captured.
+    pub fn glimpse(&self) -> Option<RgbaImage> {
+        Current::check_capture().ok()?;
+        self.monitor().ok()?.capture_image().ok()
+    }
+
     pub fn screenshot(&self) -> Result<Image, Error> {
         let (raw, map) = self.capture_raw()?;
         let img = if (raw.width(), raw.height()) == (map.shot_width, map.shot_height) {
@@ -215,7 +222,7 @@ fn encode(img: &RgbaImage) -> Result<Image, Error> {
     PngEncoder::new_with_quality(Cursor::new(&mut png), CompressionType::Fast, PngFilter::Adaptive)
         .write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgba8)
         .map_err(|e| Error::Capture(format!("png encode: {e}")))?;
-    Ok(Image { data: png, mime_type: "image/png".into(), width: img.width(), height: img.height() })
+    Ok(Image { data: png, mime_type: "image/png".into(), width: img.width(), height: img.height(), front_window: None })
 }
 
 #[cfg(test)]

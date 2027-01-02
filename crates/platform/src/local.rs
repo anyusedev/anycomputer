@@ -1,13 +1,13 @@
 //! The computer this process runs on.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anycomputer_protocol::v1::perform_request::Action;
 use anycomputer_protocol::v1::perform_response::Result as Outcome;
 use anycomputer_protocol::v1::{
-    Button, CursorPosition, Done, HoldKeys, Info, LeftDrag, LeftMouseDown, LeftMouseUp, MouseMove, PerformRequest,
-    PerformResponse, Point, PressKeys, Region, ScrollDirection, TypeText, Zoom,
+    Button, CursorPosition, Done, HoldKeys, Image, Info, LeftDrag, LeftMouseDown, LeftMouseUp, MouseMove, OpenApp,
+    PerformRequest, PerformResponse, Point, PressKeys, Region, ScrollDirection, TypeText, Window, Zoom,
 };
 use anycomputer_protocol::{ACTIONS, Computer};
 use enigo::{Axis, Direction, Key};
@@ -18,11 +18,23 @@ use crate::input::Input;
 use crate::keys;
 use crate::os::{Current, Os};
 use crate::screen::{DisplaySelector, Screen, ScreenshotBounds};
-use crate::{Error, audit};
+use crate::{Error, apps, audit};
 
 const MAX_CLICKS: u32 = 3;
 const MAX_SCROLL: u32 = 50;
 const MAX_HOLD_SECS: f64 = 10.0;
+
+/// How long an app gets to start reacting to input before a picture is taken.
+const REACTION: Duration = Duration::from_millis(400);
+/// After that, how long the screen has to stay the same, as menus and windows
+/// move while they open.
+const STILL: Duration = Duration::from_millis(100);
+/// Take the picture this long after the input in any case: a video never stops.
+const MAX_SETTLE: Duration = Duration::from_millis(1500);
+/// How long an opened app may take to come to the front.
+const OPENING: Duration = Duration::from_secs(5);
+/// Apps can make the titles of their windows as long as they like.
+const MAX_TITLE: usize = 100;
 
 /// Lets the embedding app veto actions, e.g. so an agent can't operate the
 /// app's own window (and with it the pause button or the token).
@@ -45,6 +57,8 @@ pub struct LocalComputer {
     guard: Option<Arc<dyn ActionGuard>>,
     /// Held while an action runs, so that two of them never mix.
     turn: Mutex<()>,
+    /// When the last action that the screen may react to ended.
+    last_input: std::sync::Mutex<Option<Instant>>,
 }
 
 impl LocalComputer {
@@ -58,7 +72,14 @@ impl LocalComputer {
         guard: Option<Arc<dyn ActionGuard>>,
     ) -> Self {
         Current::prepare_process();
-        Self { screen: Screen::new(display, bounds), input: Input::default(), controller, guard, turn: Mutex::new(()) }
+        Self {
+            screen: Screen::new(display, bounds),
+            input: Input::default(),
+            controller,
+            guard,
+            turn: Mutex::new(()),
+            last_input: Default::default(),
+        }
     }
 
     /// Call this before the process exits, so that the keyboard is left as it
@@ -114,19 +135,53 @@ impl LocalComputer {
         self.aim(at).await?;
         self.input.button(enigo::Button::Left, direction).await?;
         self.sync_pointer().await;
-        Ok(Outcome::Done(Done {}))
+        Ok(Outcome::Done(Done::default()))
+    }
+
+    /// Open an app and wait until it is in front, so that the keys that follow
+    /// go there.
+    async fn open_app(&self, name: String) -> Result<Outcome, Error> {
+        const POLL: Duration = Duration::from_millis(50);
+        let app = tokio::task::spawn_blocking(move || apps::open(&name));
+        let app = app.await.map_err(|e| Error::Input(e.to_string()))??;
+        let start = Instant::now();
+        loop {
+            let front_window = front_window();
+            let there = front_window.as_ref().is_some_and(|window| apps::is_window_of(&app, &window.app));
+            if there || start.elapsed() >= OPENING {
+                return Ok(Outcome::Done(Done { front_window }));
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// Let the screen show the effect of the last action. Agents often send an
+    /// action and a screenshot together, and apps take a moment to react:
+    /// without this, the agent sees the old screen and thinks that the action
+    /// did nothing. Agents that look at each result first never wait here.
+    async fn settle(&self) {
+        let input = *self.last_input.lock().unwrap();
+        if let Some(input) = input {
+            settled(input, || self.screen.glimpse()).await;
+        }
     }
 
     /// Carry out an action that the controller has admitted.
     async fn run(&self, action: Option<Action>) -> Result<Outcome, Error> {
         Current::check_desktop()?;
         match check(action)? {
-            Action::Screenshot(_) => return Ok(Outcome::Image(self.screen.screenshot()?)),
+            Action::Screenshot(_) => {
+                self.settle().await;
+                let image = self.screen.screenshot()?;
+                return Ok(Outcome::Image(Image { front_window: front_window(), ..image }));
+            }
             Action::Zoom(Zoom { region }) => {
                 let Region { left, top, right, bottom } = region.ok_or_else(|| missing("region"))?;
+                self.settle().await;
                 return Ok(Outcome::Image(self.screen.zoom([left, top, right, bottom])?));
             }
             Action::GetInfo(_) => return Ok(info()),
+            Action::OpenApp(OpenApp { name }) => return self.open_app(name).await,
             Action::GetCursorPosition(_) => {
                 let (x, y) = self.input.location().await?;
                 let point = self.screen.map()?.locate(x, y).map(|(x, y)| Point { x, y });
@@ -167,20 +222,26 @@ impl LocalComputer {
             }
             Action::TypeText(TypeText { text }) => {
                 self.guard_keyboard()?;
+                let front_window = front_window();
                 self.input.type_text(text).await?;
+                return Ok(Outcome::Done(Done { front_window }));
             }
             Action::PressKeys(PressKeys { keys }) => {
                 let chords = keys::parse_sequence(&keys)?;
                 self.guard_keyboard()?;
+                let front_window = front_window();
                 self.input.press_chords(chords).await?;
+                return Ok(Outcome::Done(Done { front_window }));
             }
             Action::HoldKeys(HoldKeys { keys, seconds }) => {
                 let chord = keys::parse_chord(keys.trim())?;
                 self.guard_keyboard()?;
+                let front_window = front_window();
                 self.input.hold_chord(chord, Duration::from_secs_f64(seconds)).await?;
+                return Ok(Outcome::Done(Done { front_window }));
             }
         }
-        Ok(Outcome::Done(Done {}))
+        Ok(Outcome::Done(Done::default()))
     }
 
     /// Check with the controller, do it, and record it in the audit stream.
@@ -202,8 +263,13 @@ impl LocalComputer {
             return Err(e);
         }
         let moves_pointer = action.as_ref().is_some_and(moves_pointer);
+        let is_input = action.as_ref().is_some_and(is_input);
         let mut cancelled = Cancelled { controller: &self.controller, name, detail: Some(detail), moves_pointer };
         let result = self.run(action).await;
+        // Also if it failed, as it may have been carried out in part.
+        if is_input {
+            *self.last_input.lock().unwrap() = Some(Instant::now());
+        }
         let outcome = match &result {
             Ok(_) => controller::Outcome::Ok,
             Err(e) => controller::Outcome::Failed(audit::failure(e)),
@@ -248,6 +314,45 @@ impl Computer for LocalComputer {
     }
 }
 
+/// Wait until the screen, as `glimpse` sees it, has reacted to the input.
+async fn settled<T: PartialEq>(input: Instant, glimpse: impl Fn() -> Option<T>) {
+    if input.elapsed() >= MAX_SETTLE {
+        return;
+    }
+    tokio::time::sleep(REACTION.saturating_sub(input.elapsed())).await;
+    let mut before = glimpse();
+    while before.is_some() && input.elapsed() < MAX_SETTLE {
+        tokio::time::sleep(STILL).await;
+        let now = glimpse();
+        if now == before {
+            return;
+        }
+        before = now;
+    }
+}
+
+/// Whether apps may react to the action.
+fn is_input(action: &Action) -> bool {
+    moves_pointer(action)
+        || matches!(action, Action::TypeText(_) | Action::PressKeys(_) | Action::HoldKeys(_) | Action::OpenApp(_))
+}
+
+/// The window in front, with its names fit for one line of text.
+fn front_window() -> Option<Window> {
+    let Window { app, title } = Current::front_window()?;
+    let window = Window { app: one_line(&app), title: one_line(&title) };
+    (window != Window::default()).then_some(window)
+}
+
+fn one_line(name: &str) -> String {
+    let words = name.split(|c: char| c.is_whitespace() || c.is_control()).filter(|word| !word.is_empty());
+    let line = words.collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(MAX_TITLE) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line,
+    }
+}
+
 fn moves_pointer(action: &Action) -> bool {
     match action {
         Action::Click(_)
@@ -262,7 +367,8 @@ fn moves_pointer(action: &Action) -> bool {
         | Action::PressKeys(_)
         | Action::HoldKeys(_)
         | Action::GetCursorPosition(_)
-        | Action::GetInfo(_) => false,
+        | Action::GetInfo(_)
+        | Action::OpenApp(_) => false,
     }
 }
 
@@ -353,6 +459,32 @@ mod tests {
             "{info:?}"
         );
         assert!(events.try_recv().is_err(), "it isn't in the audit log");
+    }
+
+    #[tokio::test]
+    async fn waits_until_the_screen_has_reacted() {
+        // A menu that opens late and moves for a while, and a video.
+        let menu: fn(Duration) -> u128 =
+            |t| t.clamp(Duration::from_millis(250), Duration::from_millis(700)).as_millis();
+        let video: fn(Duration) -> u128 = |t| t.as_millis();
+        let wait = async |screen: fn(Duration) -> u128| {
+            let input = Instant::now();
+            settled(input, || Some(screen(input.elapsed()))).await;
+            input.elapsed()
+        };
+        let (menu, video) = tokio::join!(wait(menu), wait(video));
+        assert!(menu >= Duration::from_millis(750) && menu < MAX_SETTLE, "{menu:?}");
+        assert!(video >= MAX_SETTLE && video < MAX_SETTLE + Duration::from_millis(500), "{video:?}");
+        // Long after the input, there is nothing to wait for.
+        let Some(long_ago) = Instant::now().checked_sub(MAX_SETTLE) else { return };
+        settled(long_ago, || -> Option<()> { panic!("looked at the screen") }).await;
+    }
+
+    #[test]
+    fn window_names_fit_on_a_line() {
+        assert_eq!(one_line(" a\nb\u{7}\t c "), "a b c");
+        assert_eq!(one_line(&"é".repeat(100)), "é".repeat(100));
+        assert_eq!(one_line(&"é".repeat(101)), format!("{}…", "é".repeat(100)));
     }
 
     /// Values that a newer caller may send. They must not become something else.

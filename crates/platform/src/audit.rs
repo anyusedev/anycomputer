@@ -29,6 +29,7 @@ pub fn name(action: &Action) -> &'static str {
         Action::HoldKeys(_) => "hold_key",
         Action::GetCursorPosition(_) => "cursor_position",
         Action::GetInfo(_) => "info",
+        Action::OpenApp(_) => "open_app",
     }
 }
 
@@ -52,6 +53,7 @@ pub fn detail(action: &Action) -> String {
         }
         Action::TypeText(typing) => format!("{} chars", typing.text.chars().count()),
         Action::PressKeys(press) => private_keys(&press.keys),
+        Action::OpenApp(open) => open.name.chars().take(100).collect(),
         Action::HoldKeys(hold) => format!("{} for {}s", private_keys(&hold.keys), hold.seconds),
     }
 }

@@ -4,10 +4,12 @@
 
 use std::time::Duration;
 
+use anycomputer_protocol::v1::Window;
 use enigo::{Coordinate, Enigo, Key, Mouse, NewConError};
 use xcap::Monitor;
 
 use crate::Error;
+use crate::apps::App;
 use crate::input::input_err;
 
 #[cfg(target_os = "linux")]
@@ -86,6 +88,23 @@ pub(crate) trait Os {
     /// Fail if the system would drop keyboard input right now.
     fn check_keyboard_target() -> Result<(), Error> {
         Ok(())
+    }
+
+    /// The window in front, if that is known.
+    fn front_window() -> Option<Window> {
+        let windows = xcap::Window::all().ok()?;
+        let front = windows.iter().find(|w| w.is_focused().unwrap_or(false))?;
+        Some(Window { app: front.app_name().unwrap_or_default(), title: front.title().unwrap_or_default() })
+    }
+
+    /// The apps that can be opened by name; none if that doesn't work here.
+    fn apps() -> Vec<App> {
+        vec![]
+    }
+
+    /// Open one of these apps, or switch to it if it is running.
+    fn open_app(app: &App) -> Result<(), Error> {
+        Err(Error::Input(format!("can't open {:?} on this system", app.name)))
     }
 
     /// Physical pixels per logical one.

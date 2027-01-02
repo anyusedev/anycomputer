@@ -7,9 +7,13 @@
 use std::ffi::{c_char, c_int};
 use std::sync::Once;
 
+use anycomputer_protocol::v1::Window;
 use enigo::{Enigo, Key, NewConError, Settings};
 
 use super::{Os, Permissions};
+
+mod apps;
+mod front_window;
 
 pub(crate) struct MacOs;
 
@@ -54,6 +58,18 @@ impl Os for MacOs {
             "Screen & System Audio Recording",
             "restart anycomputer, or the app that started it",
         )))
+    }
+
+    fn apps() -> Vec<App> {
+        apps::apps()
+    }
+
+    fn open_app(app: &App) -> Result<(), Error> {
+        apps::open(app)
+    }
+
+    fn front_window() -> Option<Window> {
+        front_window::front_window()
     }
 
     fn check_input() -> Result<(), Error> {
@@ -175,6 +191,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use crate::Error;
+use crate::apps::App;
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {

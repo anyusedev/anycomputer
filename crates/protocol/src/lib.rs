@@ -17,7 +17,7 @@ pub mod v1 {
 
 use v1::perform_request::Action;
 use v1::perform_response::Result as Outcome;
-use v1::{Image, PerformRequest, PerformResponse, TypeText};
+use v1::{Image, PerformRequest, PerformResponse, TypeText, Window};
 
 /// The names of all actions in this version of the protocol.
 pub const ACTIONS: &[&str] = include!(concat!(env!("OUT_DIR"), "/actions.rs"));
@@ -52,6 +52,13 @@ impl fmt::Debug for TypeText {
 impl fmt::Debug for Image {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Image({}x{}, {} bytes of {})", self.width, self.height, self.data.len(), self.mime_type)
+    }
+}
+
+/// Without the title, for the same reason.
+impl fmt::Debug for Window {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Window({:?})", self.app)
     }
 }
 
