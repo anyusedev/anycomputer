@@ -4,12 +4,18 @@
 //! per app in System Settings > Privacy & Security, and tied to the app's
 //! code signature, so a re-signed build must be granted again.
 
+use std::collections::HashMap;
 use std::ffi::{c_char, c_int};
 use std::sync::Once;
 
 use enigo::{Enigo, Key, NewConError, Settings};
+use objc2_app_kit::NSRunningApplication;
+use objc2_core_foundation::{CFDictionary, CFNumber, CFString, CGRect};
+use objc2_core_graphics::{CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo, CGWindowListOption};
 
 use super::{Os, Permissions};
+use crate::limits::App;
+use crate::windows::{Rect, Window};
 
 pub(crate) struct MacOs;
 
@@ -85,6 +91,143 @@ impl Os for MacOs {
         let key = Key::Other(code.into());
         Ok(if shift { vec![Key::Shift, key] } else { vec![key] })
     }
+
+    fn windows() -> Result<Vec<Window>, Error> {
+        windows()
+    }
+
+    fn focused_window() -> Result<Option<Window>, Error> {
+        focused_window()
+    }
+
+    /// macOS acts on these whichever app has the focus: Spotlight, switching apps,
+    /// Mission Control, screenshots, Force Quit, locking, and moving the focus to
+    /// the menu bar or the Dock. People can add their own, which we don't know.
+    fn is_system_shortcut(keys: &[Key]) -> bool {
+        let has = |key| keys.contains(&key);
+        let any = |list: &[Key]| list.iter().any(|key| keys.contains(key));
+        let (cmd, ctrl, alt, shift) = (has(Key::Meta), has(Key::Control), has(Key::Alt), has(Key::Shift));
+        let arrows = [Key::UpArrow, Key::DownArrow, Key::LeftArrow, Key::RightArrow];
+        let functions = [Key::F1, Key::F2, Key::F3, Key::F4, Key::F5, Key::F6, Key::F7, Key::F8, Key::F11, Key::F12];
+        (cmd && any(&[Key::Tab, Key::Space]))
+            || (cmd && alt && any(&[Key::Escape, Key::Unicode('d')]))
+            || (cmd && shift && any(&['3', '4', '5', '6', 'q', '/'].map(Key::Unicode)))
+            || (cmd && ctrl)
+            || (ctrl && any(&arrows))
+            || (ctrl && any(&[Key::Space]))
+            || any(&functions)
+    }
+}
+
+// ---- which app is where ----------------------------------------------------
+
+/// The layer of ordinary windows. Panels, menus and the Dock are above it.
+const NORMAL_LAYER: i32 = 0;
+
+fn cant_tell(what: &str) -> Error {
+    Error::Refused(format!("can't tell which apps are on the screen, so the limits of this job refuse this: {what}"))
+}
+
+/// One value of the description of a window.
+///
+/// # Safety
+/// `T` must be the type that the key's value has.
+unsafe fn value<'a, T>(window: &'a CFDictionary, key: &str) -> Option<&'a T> {
+    let key = CFString::from_str(key);
+    // SAFETY: the dictionary's keys are strings, and it keeps the value alive.
+    unsafe { window.value((&raw const *key).cast()).cast::<T>().as_ref() }
+}
+
+fn number(window: &CFDictionary, key: &str) -> Option<f64> {
+    // SAFETY: only used for keys that hold a number.
+    unsafe { value::<CFNumber>(window, key) }?.as_f64()
+}
+
+fn windows() -> Result<Vec<Window>, Error> {
+    // Also the desktop, which is a window too. Front first.
+    let list = CGWindowListCopyWindowInfo(CGWindowListOption::OptionOnScreenOnly, 0)
+        .ok_or_else(|| cant_tell("macOS gave no list of windows"))?;
+    let mut apps = HashMap::new();
+    let mut windows = Vec::new();
+    for i in 0..list.count() {
+        // SAFETY: the list holds dictionaries, and keeps them alive.
+        let Some(window) = (unsafe { list.value_at_index(i).cast::<CFDictionary>().as_ref() }) else { continue };
+        let invalid = || cant_tell("macOS left out a part of a window's description");
+        let id = number(window, "kCGWindowNumber").ok_or_else(invalid)? as u64;
+        let pid = number(window, "kCGWindowOwnerPID").ok_or_else(invalid)? as i32;
+        let layer = number(window, "kCGWindowLayer").ok_or_else(invalid)? as i32;
+        if number(window, "kCGWindowAlpha") == Some(0.0) {
+            continue;
+        }
+        let mut bounds = CGRect::default();
+        // SAFETY: the value of this key is a rectangle as a dictionary.
+        let known = unsafe {
+            let dictionary = value::<CFDictionary>(window, "kCGWindowBounds");
+            CGRectMakeWithDictionaryRepresentation(dictionary, &mut bounds)
+        };
+        if !known {
+            return Err(invalid());
+        }
+        let (left, top) = (bounds.origin.x.round() as i32, bounds.origin.y.round() as i32);
+        let (width, height) = (bounds.size.width.round() as i32, bounds.size.height.round() as i32);
+        let rect = Rect { left, top, right: left + width, bottom: top + height };
+        // SAFETY: the value of this key is a string.
+        let title = unsafe { value::<CFString>(window, "kCGWindowName") }.map(|t| t.to_string()).unwrap_or_default();
+        let own = pid == std::process::id() as i32;
+        windows.push(Window {
+            id,
+            app: apps.entry(pid).or_insert_with(|| app(pid)).clone(),
+            // The Dock and the like have titles that are not for people.
+            title: if layer == NORMAL_LAYER { title } else { String::new() },
+            input: vec![rect],
+            visible: vec![rect],
+            own,
+            see_through: own && layer != NORMAL_LAYER,
+        });
+    }
+    Ok(windows)
+}
+
+/// An app is its bundle identifier. Programs without one, such as the Window
+/// Server, which draws the menu bar, can't be a part of a job.
+fn app(pid: i32) -> Option<App> {
+    let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
+    let id = app.bundleIdentifier()?.to_string();
+    let name = app.localizedName().map_or_else(|| id.clone(), |name| name.to_string());
+    Some(App { id, name })
+}
+
+/// The app that gets keys, with its front window.
+fn focused_window() -> Result<Option<Window>, Error> {
+    let Some(pid) = focused_pid() else { return Ok(None) };
+    let Some(app) = app(pid) else { return Ok(None) };
+    let front = windows()?.into_iter().find(|w| w.app.as_ref() == Some(&app));
+    Ok(Some(front.unwrap_or(Window { app: Some(app), ..Window::default() })))
+}
+
+/// Ask for the element that has the focus rather than for the active app: panels
+/// such as Spotlight take the keys without becoming active.
+fn focused_pid() -> Option<i32> {
+    let attribute = CFString::from_str("AXFocusedUIElement");
+    // SAFETY: both elements come from functions that leave releasing them to us,
+    // and the pointers are valid during the calls.
+    unsafe {
+        let system = Owned(AXUIElementCreateSystemWide());
+        let mut element = std::ptr::null_mut();
+        if AXUIElementCopyAttributeValue(system.0, (&raw const *attribute).cast(), &mut element) != 0 {
+            return None;
+        }
+        let element = Owned(element);
+        let mut pid = 0;
+        (AXUIElementGetPid(element.0, &mut pid) == 0).then_some(pid)
+    }
+}
+
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    fn AXUIElementCreateSystemWide() -> *mut c_void;
+    fn AXUIElementCopyAttributeValue(element: *mut c_void, attribute: *const c_void, value: *mut *mut c_void) -> i32;
+    fn AXUIElementGetPid(element: *mut c_void, pid: *mut i32) -> i32;
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -293,6 +436,31 @@ mod tests {
         ] {
             assert_eq!(control_pane_on(parse_version(version)), pane, "macOS {version}");
         }
+    }
+
+    #[test]
+    fn knows_system_shortcuts() {
+        for system in [vec![Key::Meta, Key::Space], vec![Key::Meta, Key::Tab], vec![Key::Control, Key::UpArrow]] {
+            assert!(MacOs::is_system_shortcut(&system), "{system:?}");
+        }
+        for ordinary in [vec![Key::Meta, Key::Unicode('s')], vec![Key::Meta, Key::LeftArrow], vec![Key::Tab]] {
+            assert!(!MacOs::is_system_shortcut(&ordinary), "{ordinary:?}");
+        }
+    }
+
+    /// Not a test: shows what the limits of a job go by, without titles. Only looks.
+    #[test]
+    #[ignore]
+    fn print_windows() {
+        let name = |app: &Option<App>| app.as_ref().map_or("?".to_string(), |app| app.id.clone());
+        for window in windows().unwrap() {
+            println!("{:45} {:?} {}", name(&window.app), window.input[0], if window.own { "own" } else { "" });
+        }
+        println!(
+            "accessibility: {}, focus: {:?}",
+            accessibility_granted(),
+            focused_window().map(|w| w.map(|w| name(&w.app)))
+        );
     }
 
     #[test]
