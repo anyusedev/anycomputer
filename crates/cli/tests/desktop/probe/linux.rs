@@ -138,7 +138,7 @@ fn serve(conn: &RustConnection, window: Window, gc: Gcontext, state: &Mutex<Stat
             XEvent::MotionNotify(e) => {
                 let at = (e.event_x.into(), e.event_y.into());
                 let dragging = e.state.contains(KeyButMask::BUTTON1);
-                state.lock().unwrap().events.push(Event::Move { at, dragging });
+                state.lock().unwrap().events.push(Event::Move { at, by: None, dragging });
             }
             XEvent::KeyPress(e) => {
                 let (key, text) = keymap.look_up(&e);
