@@ -478,6 +478,7 @@ fn pauses_when_a_person_moves_the_pointer(probe: &Probe) {
     agent.client.call_err("computer_screenshot", json!({}));
     expect(probe, buttons, vec![]);
     expect(probe, keys, vec![]);
+    drop(agent);
 
     // Unless that is turned off.
     let mut agent = Agent::stdio(probe, &["--no-takeover-detection"]);
