@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Sign and notarize the Mac app and CLI, and pack them for a release. The CLI
-# also goes into the extension for Claude Desktop, with the one for Windows.
+# Sign and notarize the Mac app and the CLI inside it, and pack them for a
+# release. The CLI is also packed on its own, and goes into the extension for
+# Claude Desktop, with the one for Windows.
 #
-#   scripts/sign-mac.sh <folder with anycomputer.app and anycomputer> <version> <folder for the packages>
+#   scripts/sign-mac.sh <folder with anycomputer.app> <version> <folder for the packages>
 #
 # The last folder has to have anycomputer-cli-windows-x86_64.exe already.
 #
@@ -20,7 +21,7 @@ cd "$(dirname "$0")/.."
 team=EV27867DV2 app_id=dev.anyuse.anycomputer cli_id=dev.anyuse.anycomputer.cli
 fail() { echo "$*" >&2; exit 1; }
 
-for file in anycomputer.app anycomputer; do
+for file in anycomputer.app anycomputer.app/Contents/MacOS/anycomputer; do
   if [ ! -e "$unsigned/$file" ] || [ -L "$unsigned/$file" ]; then fail "$unsigned/$file is missing, or a link."; fi
 done
 [ -f "$packages/anycomputer-cli-windows-x86_64.exe" ] || fail "The CLI for Windows is missing."
@@ -77,10 +78,12 @@ notarize() { # <file>
 
 mkdir -p "$work/both" "$work/bundle/macos" "$work/bundle/dmg" "$work/disk" "$work/check" "$work/check-mcpb" "$work/mounted"
 ditto "$unsigned/anycomputer.app" "$work/both/anycomputer.app"
-install -m 755 "$unsigned/anycomputer" "$work/both/anycomputer"
 app=$work/both/anycomputer.app
-sign "$app"
+install -m 755 "$app/Contents/MacOS/anycomputer" "$work/both/anycomputer"
+# The CLI first, as the app's signature covers it. The app keeps this signature.
 sign --identifier $cli_id "$work/both/anycomputer"
+install -m 755 "$work/both/anycomputer" "$app/Contents/MacOS/anycomputer"
+sign "$app"
 echo "Notarizing the app and the CLI"
 ditto -c -k "$work/both" "$work/both.zip"
 notarize "$work/both.zip"
@@ -109,6 +112,7 @@ check() { # <file> <identifier>
 }
 check_app() { # <app>
   check "$1" $app_id
+  check "$1/Contents/MacOS/anycomputer" $cli_id
   xcrun stapler validate -q "$1"
   spctl --assess --type execute "$1"
   [ "$(plutil -extract CFBundleShortVersionString raw "$1/Contents/Info.plist")" = "$version" ] \
