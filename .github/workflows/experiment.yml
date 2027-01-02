@@ -3,7 +3,7 @@ name: experiment
 on:
   push:
     branches: [claude/project-thread-0jw2i6]
-    paths: ['experiment/**']
+    paths: ['experiment/drive.swift']
 jobs:
   try:
     runs-on: xcode-27
