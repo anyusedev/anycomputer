@@ -88,13 +88,41 @@ function render() {
   err.hidden = problems.length === 0;
   err.textContent = problems.join(" ");
 
+  renderPermissions();
+}
+
+function permissionState(id, kind, text) {
+  $(id).className = `perm-state ${kind}`;
+  $(id).textContent = text;
+}
+
+function renderPermissions() {
   const perms = state.permissions;
-  $("permissions").hidden = !perms || (perms.accessibility && perms.screen_recording);
-  if (perms) {
-    $("perm-screen").classList.toggle("ok", perms.screen_recording);
-    $("perm-ax").classList.toggle("ok", perms.accessibility);
-    $("perm-ax-name").textContent = perms.control_pane;
-  }
+  $("permissions").hidden = !perms;
+  if (!perms) return;
+  const restart = perms.restart_needed;
+
+  if (perms.screen_recording) permissionState("perm-screen", "on", "On");
+  else if (restart) permissionState("perm-screen", "partly", "Restart");
+  else permissionState("perm-screen", "off", "Off");
+  $("open-screen").hidden = perms.screen_recording || restart;
+  $("restart").hidden = !restart;
+
+  const control = { on: ["on", "On"], some_apps: ["partly", "Some apps"], off: ["off", "Off"] }[perms.control];
+  permissionState("perm-control", ...control);
+  $("perm-control-name").textContent = perms.control_pane;
+  $("open-control").hidden = perms.control === "on";
+
+  const help = [];
+  if (restart) help.push("Screen recording is allowed, and works once anycomputer restarts.");
+  if (!perms.screen_recording && !restart)
+    help.push("For Screen & System Audio Recording, turn on anycomputer in the list that opens.");
+  if (perms.control === "some_apps")
+    help.push("anycomputer may not work if it can control only some apps. Choose Bypass System Protections for it.");
+  else if (perms.control === "off" && perms.control_by_hand)
+    help.push(`For ${perms.control_pane}, add anycomputer with the + button, then choose Bypass System Protections.`);
+  else if (perms.control === "off") help.push(`For ${perms.control_pane}, turn on anycomputer in the list that opens.`);
+  $("perm-help").textContent = help.join(" ");
 }
 
 function time(ms) {
@@ -154,10 +182,19 @@ $("reveal").addEventListener("click", () => {
 });
 $("copy-token").addEventListener("click", (e) => copy(state.token, e.target));
 $("copy-snippet").addEventListener("click", (e) => copy(snippet(tab, true), e.target));
-$("req-screen").addEventListener("click", async () => {
-  await invoke("request_screen_recording");
-  await refresh();
-});
+async function permissionAction(command, args) {
+  const error = $("perm-error");
+  error.textContent = "";
+  await invoke(command, args).catch((e) => (error.textContent = e));
+  error.hidden = !error.textContent;
+}
+$("open-screen").addEventListener("click", () =>
+  permissionAction("open_permission_settings", { permission: "screen_recording" }),
+);
+$("open-control").addEventListener("click", () =>
+  permissionAction("open_permission_settings", { permission: "control" }),
+);
+$("restart").addEventListener("click", () => permissionAction("restart"));
 document.querySelectorAll(".tabs button").forEach((b) =>
   b.addEventListener("click", () => {
     tab = b.dataset.tab;
@@ -176,6 +213,11 @@ listen("update", ({ payload }) => {
   if (!state) return;
   state.update = payload;
   renderUpdate();
+});
+listen("permissions", ({ payload }) => {
+  if (!state) return;
+  state.permissions = payload;
+  renderPermissions();
 });
 listen("server-error", refresh);
 window.addEventListener("focus", refresh);

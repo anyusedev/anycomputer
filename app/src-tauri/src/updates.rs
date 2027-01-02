@@ -264,7 +264,8 @@ impl Updates {
         self.restart().await
     }
 
-    async fn restart(&self) -> ! {
+    /// Also used without an update.
+    pub async fn restart(&self) -> ! {
         // The next one needs the port and the hotkey as soon as it starts.
         self.app.state::<AppState>().cancel.cancel();
         let server = self.app.state::<MainServer>().0.lock().unwrap().take();

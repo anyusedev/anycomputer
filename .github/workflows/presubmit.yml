@@ -177,8 +177,20 @@ jobs:
           if grep "could not" app.log; then exit 1; fi
       # Programs that a job starts already have them. But an MCP client opens the
       # app through macOS, and then it needs its own.
-      - name: Give the app the permissions that it asks people for
+      - name: Give the app the permissions that it asks people for, which it has to notice
         run: |
+          # As people open it, so that it doesn't get the permissions of this job.
+          open -n --stdout "$PWD/opened.log" --stderr "$PWD/opened.log" anycomputer.app
+          trap 'pkill -x anycomputer-app; cat opened.log' EXIT
+          wait_for() {
+            for _ in $(seq 20); do
+              if grep "$1" opened.log; then return; fi
+              sleep 1
+            done
+            echo "::error::The app didn't say: $1"
+            exit 1
+          }
+          wait_for 'macOS permissions: .*control: Off.*screen_recording: false.*restart_needed: false'
           sudo sqlite3 -header "/Library/Application Support/com.apple.TCC/TCC.db" "
             CREATE TEMP TABLE granted AS SELECT * FROM access WHERE client_type = 1 AND auth_value = 2
               GROUP BY service, indirect_object_identifier;
@@ -186,6 +198,8 @@ jobs:
             INSERT OR REPLACE INTO access SELECT * FROM granted;
             SELECT service, client FROM access ORDER BY client;"
           sudo pkill -x tccd || true
+          wait_for 'macOS permissions changed: .*control: On'
+          wait_for 'macOS permissions changed: .*\(screen_recording: true\|restart_needed: true\)'
       # Drives the runner's real pointer and keyboard, through the CLI and the app.
       - name: End-to-end test on the desktop
         run: ANYCOMPUTER_APP="$PWD/anycomputer.app/Contents/MacOS/anycomputer-app" tests/desktop --ignored
