@@ -216,6 +216,9 @@ starts the `anycomputer-app` next to it if none is running:
 cargo run -p anycomputer-cli -- stdio
 ```
 
+The icon files in `app/src-tauri/icons` are drawn from the two SVGs in its `src`
+folder by `scripts/render-icons.mjs`, which needs [Playwright](https://playwright.dev).
+
 ### Without the app
 
 The binary can also control the computer by itself. Then there is no frame
