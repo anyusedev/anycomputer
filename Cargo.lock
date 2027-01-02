@@ -187,6 +187,7 @@ version = "0.1.0"
 dependencies = [
  "anycomputer-protocol",
  "async-trait",
+ "core-foundation 0.10.1",
  "dispatch2",
  "enigo",
  "image",

@@ -17,6 +17,7 @@
 #[cfg(target_os = "macos")]
 mod front_app;
 mod indicator;
+mod permissions;
 mod settings;
 mod updates;
 
@@ -30,7 +31,7 @@ use std::time::Duration;
 use anycomputer_mcp::ComputerUseServer;
 use anycomputer_mcp::http::{self, APP_PORT, APP_TOKEN_FILE};
 use anycomputer_platform::{
-    ActionGuard, Controller, DisplaySelector, Event, LocalComputer, PauseReason, Permissions, ScreenshotBounds,
+    ActionGuard, Controller, DisplaySelector, Event, LocalComputer, PauseReason, ScreenshotBounds,
 };
 use serde::Serialize;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
@@ -102,14 +103,14 @@ struct Snapshot {
     server_error: Option<String>,
     hotkey_error: Option<String>,
     platform: &'static str,
-    permissions: Option<Permissions>,
+    permissions: Option<permissions::Status>,
     recent: Vec<Event>,
     version: String,
     update: updates::Status,
 }
 
 #[tauri::command]
-fn get_state(app: AppHandle, state: State<'_, AppState>) -> Snapshot {
+fn get_state(app: AppHandle, state: State<'_, AppState>, permissions: State<'_, permissions::Watch>) -> Snapshot {
     Snapshot {
         paused: state.controller.is_paused(),
         paused_by_mouse: state.controller.pause_reason() == Some(PauseReason::Takeover),
@@ -121,7 +122,7 @@ fn get_state(app: AppHandle, state: State<'_, AppState>) -> Snapshot {
         server_error: state.server_error.lock().unwrap().clone(),
         hotkey_error: state.hotkey_error.clone(),
         platform: std::env::consts::OS,
-        permissions: anycomputer_platform::permissions(),
+        permissions: permissions.status(),
         recent: state.recent.lock().unwrap().iter().cloned().collect(),
         version: app.package_info().version.to_string(),
         update: state.updates.status(),
@@ -167,9 +168,16 @@ fn set_pause_on_mouse_move(on: bool, state: State<'_, AppState>) -> Result<(), S
     Ok(())
 }
 
+/// For a permission that only counts after a restart.
 #[tauri::command]
-fn request_screen_recording() -> bool {
-    anycomputer_platform::request_screen_recording()
+async fn restart(state: State<'_, AppState>) -> Result<(), String> {
+    let updates = state.updates.clone();
+    if matches!(updates.status(), updates::Status::Installing { .. }) {
+        return Err("An update is being installed. That restarts the app too.".into());
+    }
+    // The person is looking at the window, so show it again.
+    state.settings.update(|s| s.start_hidden = Some(false)).map_err(|e| format!("Could not restart: {e}"))?;
+    updates.restart().await
 }
 
 /// Keeps agents off this app's own window: otherwise an agent could click
@@ -386,6 +394,7 @@ fn hand_over_to_binary() {
 fn main() {
     #[cfg(target_os = "linux")]
     hand_over_to_binary();
+    permissions::answer_check();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,rmcp=warn".into()),
@@ -417,7 +426,8 @@ fn main() {
             get_state,
             set_paused,
             set_pause_on_mouse_move,
-            request_screen_recording
+            restart,
+            permissions::open_permission_settings
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -521,10 +531,12 @@ fn main() {
 
             app.manage(MainServer(Mutex::new(Some(server))));
             app.manage(state);
+            app.manage(permissions::Watch::new());
+            tauri::async_runtime::spawn(permissions::run(handle.clone()));
             build_tray(&handle)?;
             // Hidden in tauri.conf.json, so that it doesn't flash up after an update.
             // The window says which permissions are missing.
-            let permitted = anycomputer_platform::permissions().is_none_or(|p| p.accessibility && p.screen_recording);
+            let permitted = anycomputer_platform::permissions().is_none_or(|p| p.all_granted());
             // The arguments stay the same when an update restarts the app.
             let hidden = settings.get().start_hidden.unwrap_or(background && permitted);
             let _ = settings.update(|s| s.start_hidden = None);
