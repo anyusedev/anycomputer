@@ -31,7 +31,7 @@ cleanup() {
     windows) taskkill //F //IM anycomputer-app.exe >/dev/null 2>&1 || true ;;
     *) pkill -x anycomputer-app || true ;;
   esac
-  kill "${web:-}" "$(cat "$work/input" 2>/dev/null)" 2>/dev/null || true
+  kill "${web:-}" $(cat "$work/input" "$work/other-input" 2>/dev/null) 2>/dev/null || true
   # `build` changes the version in these.
   cp "$work/Cargo.toml" "$work/Cargo.lock" .
   [ $status = 0 ] || { echo "--- app log"; cat "$work/app.log" 2>/dev/null; }
@@ -263,6 +263,11 @@ cp "$work/good.json" "$latest"
 # stopped by it.
 (sleep 900 & echo $! > "$work/input"; wait) | "$binary" stdio > "$work/server.log" 2>&1 &
 server=$!
+if [ $os = windows ]; then
+  # The person took the folder off the PATH, which updates have to respect.
+  "$binary" windows-path remove
+  [ "$(user_path)" = "$path_before" ]
+fi
 echo '{"paused": true}' > "$data/settings.json"
 "$app" > "$work/app.log" 2>&1 &
 connect "$new"
@@ -275,7 +280,13 @@ if [ $os = macos ]; then codesign --verify --strict --deep "$work/app/anycompute
 echo "Updated from $old to $new by way of $change, and still paused."
 
 if [ $os = windows ]; then
-  # It also has to stop the two that are running.
+  [ "$(user_path)" = "$path_before" ]
+  "$binary" windows-path add
+  user_path | grep -F '\anycomputer'
+  # Somebody else's copy, such as the one in the extension for Claude Desktop.
+  (sleep 900 & echo $! > "$work/other-input"; wait) | "$cli" stdio > /dev/null 2>&1 &
+  other=$!
+  # It also has to stop the app and the CLI that are running.
   "$LOCALAPPDATA/anycomputer/uninstall.exe" //S
   # It goes on in the background.
   for _ in $(seq 60); do
@@ -284,5 +295,8 @@ if [ $os = windows ]; then
   done
   if ls "$LOCALAPPDATA/anycomputer"; then echo "the uninstaller left files behind" >&2; exit 1; fi
   [ "$(user_path)" = "$path_before" ]
+  if kill -0 $server 2>/dev/null; then echo "the CLI still runs after uninstalling" >&2; exit 1; fi
+  kill -0 $other
+  kill $other
   echo "Uninstalled."
 fi
