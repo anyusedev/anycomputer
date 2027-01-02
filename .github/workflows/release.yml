@@ -1,8 +1,8 @@
 name: release
 
-# Builds the packages of a release. It signs nothing: no key is on GitHub.
-# scripts/release.sh signs them on a Mac and drafts the release. See "Release a
-# version" in README.md.
+# Builds the version in Cargo.toml from main, signs it, and drafts a GitHub
+# release. Publishing the draft is what makes installed copies update to it.
+# On another branch, it only builds. See "Release a version" in README.md.
 on:
   workflow_dispatch:
 
@@ -34,12 +34,8 @@ jobs:
             cargo build --release --locked -p anycomputer-cli --target $arch-apple-darwin
           done
           lipo -create -output anycomputer target/{aarch64,x86_64}-apple-darwin/release/anycomputer
-          mkdir unsigned
-          mv target/universal-apple-darwin/release/bundle/macos/anycomputer.app unsigned
-          version=$(plutil -extract CFBundleShortVersionString raw unsigned/anycomputer.app/Contents/Info.plist)
-          scripts/wrap-cli.sh anycomputer "$version" unsigned/anycomputer-cli.app
           # An archive, as an artifact doesn't keep the permissions of files.
-          tar -czf unsigned.tar.gz -C unsigned anycomputer.app anycomputer-cli.app
+          tar -czf unsigned.tar.gz anycomputer -C target/universal-apple-darwin/release/bundle/macos anycomputer.app
       - uses: actions/upload-artifact@v4
         with:
           name: unsigned-macos
@@ -94,3 +90,74 @@ jobs:
           name: packages-windows
           path: packages/*
           if-no-files-found: error
+
+  # Apart from the builds, which run code from many packages that could take the
+  # keys. The environment gives them out only on main, and only once a person has
+  # approved it.
+  sign:
+    if: github.ref == 'refs/heads/main'
+    needs: [macos, linux, windows]
+    runs-on: macos-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check that the version is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          # The release would be of the commit that an existing tag names, not this one.
+          taken=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$version" --jq '.[].ref | sub("refs/tags/"; "")')
+          # These include drafts, which have no tag yet.
+          taken+=$'\n'$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if grep -qxF "v$version" <<< "$taken"; then
+            echo "::error::There already is a tag, a release or a draft of $version."
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/built
+      - name: Unpack
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir packages unsigned
+          # By name, so that nothing else a build may bring along gets into the release.
+          for file in linux/anycomputer-linux-x86_64.{AppImage,deb} linux/anycomputer-cli-linux-x86_64.tar.gz \
+            windows/anycomputer-windows-x86_64-setup.exe windows/anycomputer-cli-windows-x86_64.exe; do
+            cp "built/packages-$file" packages
+          done
+          tar -xzf built/unsigned-macos/unsigned.tar.gz -C unsigned
+          brew install --quiet minisign
+      - name: Sign and notarize the Mac app and CLI
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: scripts/sign-mac.sh "$RUNNER_TEMP/unsigned" "$VERSION" "$RUNNER_TEMP/packages"
+      - name: Sign the packages for installed copies
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.UPDATE_PRIVATE_KEY_PASSWORD }}
+        run: |
+          scripts/sign-packages.sh "$VERSION" "$RUNNER_TEMP/packages" \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION"
+      - name: Check that installed copies will accept them
+        run: |
+          # One for each system and processor, for the app and for the CLI.
+          jq -e '.platforms | length == 9' "$RUNNER_TEMP/packages/latest.json"
+          ANYCOMPUTER_UPDATE_KEY=$(cat scripts/update-key.pub)
+          export ANYCOMPUTER_UPDATE_KEY
+          scripts/verify-packages.sh "$VERSION" "$RUNNER_TEMP/packages"
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$VERSION" "$RUNNER_TEMP"/packages/* --repo "$GITHUB_REPOSITORY" --draft \
+            --target "$GITHUB_SHA" --title "anycomputer $VERSION" --generate-notes

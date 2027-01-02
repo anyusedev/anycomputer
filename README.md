@@ -340,34 +340,26 @@ restarts; the one to control the Mac takes effect immediately.
 
 1. Raise `version` in `Cargo.toml` and merge that.
 2. Run the [release workflow](https://github.com/anyusedev/anycomputer/actions/workflows/release.yml)
-   on `main`. It builds everything, but signs nothing: the signing keys are not
-   on GitHub.
-3. On the Mac with the keys, check out the commit that it built and run
-   `scripts/release.sh <id of the workflow run>`. It has Xcode sign and notarize
-   the Mac app and CLI, signs all packages with the update key, checks them, and
-   drafts a release. With `--rehearse`, it leaves out the draft and also takes a
-   build of another branch. Delete what a rehearsal made after trying it: the
-   signatures are real.
-4. Try the draft's files, then publish it. Installed copies update to it from
+   on `main`. Once it has built everything, approve the `sign` job. That signs
+   and notarizes the Mac app and CLI, signs all packages with the update key,
+   checks them, and drafts a release.
+3. Try the draft's files, then publish it. Installed copies update to it from
    then on.
 
 Don't mark a release as a pre-release: installed copies don't see those.
 
-The Mac needs to be unlocked while it signs, as Xcode can't reach its account
-otherwise, and to have:
+The keys are secrets of the GitHub environment `release`. It gives them out only
+on `main`, and only after a person's approval:
 
-- Xcode, signed in to the Apple Developer account as its account holder. Xcode
-  creates the Developer ID certificate the first time, and Apple keeps it.
-- The update key in `~/.anycomputer-release/anycomputer-update.key`, and its
-  password in the login keychain under `anycomputer-update-key`, with no program
-  allowed to read it. So macOS asks during each release. Answer **Allow**, not
-  **Always Allow**, or any program on that Mac could sign updates from then on.
-  The key's public half is `scripts/update-key.pub`, which goes into every build.
-- `gh`, signed in to an account that can write to this repository, `jq`,
-  `minisign` and Node.js.
+| Name | What |
+|---|---|
+| `UPDATE_PRIVATE_KEY`, `UPDATE_PRIVATE_KEY_PASSWORD` | The update key and its password. Its public half is `scripts/update-key.pub`, which goes into every build |
+| `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD` | A Developer ID Application certificate with its private key, as base64 of a `.p12` file. Only the account holder can create one |
+| `APPLE_API_KEY`, `APPLE_API_ISSUER`, `APPLE_API_KEY_P8` | An App Store Connect team key with the Developer role, for notarization: its ID, its issuer, and the `.p8` file |
 
-**Keep a copy of the update key and its password somewhere safe.** Without them,
-installed copies can't be updated any more. If another Apple team ever signs the
+**Keep a copy of the update key and its password somewhere else too**, as GitHub
+never shows a secret again. Without them, installed copies can't be updated any
+more. The Apple ones can be replaced, but if another Apple team ever signs the
 app, every Mac has to grant the permissions again.
 
 ## Roadmap
