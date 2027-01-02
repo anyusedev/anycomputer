@@ -107,7 +107,11 @@ sign() { # <name of the app>: signed and notarized by Xcode, it ends up in $work
   echo "$name: waiting for Apple to notarize it"
   deadline=$((SECONDS + 1800))
   until xcodebuild -exportNotarizedApp -archivePath "$archive" -exportPath "$work/signed-$name" > "$log" 2>&1; do
-    [ $SECONDS -lt $deadline ] || { tail -20 "$log"; return 1; }
+    # Anything else is final, such as a refusal.
+    if ! grep -q "is processing and not ready" "$log" || [ $SECONDS -ge $deadline ]; then
+      tail -20 "$log"
+      return 1
+    fi
     sleep 10
   done
 }
