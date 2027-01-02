@@ -20,6 +20,6 @@ case $(uname -s) in
     tar -xzf minisign-2.0.1-linux.tar.gz --strip-components 2 minisign-linux/x86_64/minisign ;;
   *)
     get minisign-2.0.1-win64.zip c96dba875b7b8ad9c0e5f1341182ee1854f03f8b0315dfd7faa39a9770297bf9
-    unzip -q -j minisign-2.0.1-win64.zip minisign-win64/x86_64/minisign.exe ;;
+    7z e minisign-2.0.1-win64.zip minisign-win64/x86_64/minisign.exe >/dev/null ;;
 esac
 ./minisign -v
