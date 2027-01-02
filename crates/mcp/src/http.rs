@@ -9,10 +9,11 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{StatusCode, header};
-use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
+use axum::routing::any;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use tokio::net::TcpListener;
@@ -32,39 +33,48 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-async fn require_token(State(token): State<Arc<String>>, req: Request, next: Next) -> Response {
-    let ok = req
+/// What the clients that send one token talk to. The token is how we know who
+/// they are, so each has sessions of its own.
+struct Client {
+    token: String,
+    service: StreamableHttpService<ComputerUseServer, LocalSessionManager>,
+}
+
+async fn pass_to_client(State(clients): State<Arc<Vec<Client>>>, req: Request) -> Response {
+    let token = req
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|t| constant_time_eq(t.as_bytes(), token.as_bytes()));
-    if ok {
-        next.run(req).await
-    } else {
-        (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Bearer")], "missing or wrong bearer token")
-            .into_response()
+        .unwrap_or_default();
+    match clients.iter().find(|client| constant_time_eq(token.as_bytes(), client.token.as_bytes())) {
+        Some(client) => client.service.handle(req).await.map(Body::new),
+        None => (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Bearer")], "missing or wrong bearer token")
+            .into_response(),
     }
 }
 
-pub fn router(server: ComputerUseServer, token: String, cancel: CancellationToken) -> Router {
-    let config = StreamableHttpServerConfig::default().with_cancellation_token(cancel);
-    let service = StreamableHttpService::new(move || Ok(server.clone()), LocalSessionManager::default().into(), config);
-    Router::new().nest_service("/mcp", service).layer(middleware::from_fn_with_state(Arc::new(token), require_token))
+/// `servers` has the server for each token.
+pub fn router(servers: Vec<(String, ComputerUseServer)>, cancel: CancellationToken) -> Router {
+    let clients = servers.into_iter().map(|(token, server)| {
+        let config = StreamableHttpServerConfig::default().with_cancellation_token(cancel.clone());
+        let sessions = LocalSessionManager::default().into();
+        Client { token, service: StreamableHttpService::new(move || Ok(server.clone()), sessions, config) }
+    });
+    Router::new().route("/mcp", any(pass_to_client)).with_state(Arc::new(clients.collect::<Vec<_>>()))
 }
 
-/// Serve MCP at `http://<addr>/mcp` until `cancel` fires. Refuses
-/// non-loopback addresses.
+/// Serve MCP at `http://<addr>/mcp` until `cancel` fires, with the server that
+/// belongs to the client's token. Refuses non-loopback addresses.
 pub async fn serve(
     addr: SocketAddr,
-    server: ComputerUseServer,
-    token: String,
+    servers: Vec<(String, ComputerUseServer)>,
     cancel: CancellationToken,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(addr.ip().is_loopback(), "refusing to listen on non-loopback address {addr}");
     let listener = TcpListener::bind(addr).await?;
     tracing::info!("MCP server listening on http://{}/mcp", listener.local_addr()?);
-    let app = router(server, token, cancel.clone());
+    let app = router(servers, cancel.clone());
     axum::serve(listener, app).with_graceful_shutdown(async move { cancel.cancelled().await }).await?;
     Ok(())
 }

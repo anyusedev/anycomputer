@@ -29,6 +29,42 @@
     </ul>
   </section>
 
+  <section id="job" class="card">
+    <h2>Job limits <span class="tag">prototype</span></h2>
+    <form id="job-form">
+      <p class="sub">Choose what agents may do. This computer refuses everything else.</p>
+      <label>Job <input id="job-name" required maxlength="80" placeholder="Fill in the expense report" /></label>
+      <label>Agent <select id="job-agent"></select></label>
+      <fieldset>
+        <legend>Apps <button id="job-refresh" type="button" class="link">Refresh</button></legend>
+        <div id="job-apps"></div>
+      </fieldset>
+      <p id="job-warning" class="warning" hidden></p>
+      <label>Time
+        <select id="job-minutes">
+          <option value="15">15 minutes</option>
+          <option value="30" selected>30 minutes</option>
+          <option value="60">1 hour</option>
+          <option value="240">4 hours</option>
+        </select>
+      </label>
+      <button type="submit">Start job</button>
+      <p id="job-error" class="warning" hidden></p>
+    </form>
+    <div id="job-current" hidden>
+      <p id="job-title"></p>
+      <dl class="kv">
+        <dt>Agent</dt><dd id="job-who"></dd>
+        <dt>Apps</dt><dd id="job-where"></dd>
+        <dt>Time</dt><dd id="job-when"></dd>
+      </dl>
+      <div id="job-refusal" class="refusal" hidden></div>
+      <button id="job-end" type="button">End now</button>
+      <button id="job-new" type="button">New job</button>
+      <button id="job-remove" type="button">Remove limits</button>
+    </div>
+  </section>
+
   <section class="card">
     <h2>Connect an agent</h2>
     <dl class="kv">

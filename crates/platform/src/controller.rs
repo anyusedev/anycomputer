@@ -1,14 +1,15 @@
 //! The safety layer: pause/resume, human-takeover detection, and an audit
 //! stream of every action for the UI and logs.
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use tokio::sync::broadcast;
 
 use crate::Error;
+use crate::limits::{Job, Limits, Refusal};
 
 /// How far (logical px) the pointer may drift from where we left it before
 /// we assume a human moved it.
@@ -17,9 +18,27 @@ const TAKEOVER_TOLERANCE: i32 = 3;
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Event {
-    Action { id: u64, at_ms: u64, action: &'static str, detail: String, outcome: Outcome },
-    Paused { at_ms: u64, reason: PauseReason },
-    Resumed { at_ms: u64 },
+    Action {
+        id: u64,
+        at_ms: u64,
+        action: &'static str,
+        detail: String,
+        outcome: Outcome,
+    },
+    Paused {
+        at_ms: u64,
+        reason: PauseReason,
+    },
+    Resumed {
+        at_ms: u64,
+    },
+    /// An action was outside the limits of the job. Its `Action` event follows.
+    Refused(Refusal),
+    /// The job started, changed or ended. Missing: agents have no limits.
+    Job {
+        at_ms: u64,
+        job: Option<Job>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -47,6 +66,7 @@ pub struct Controller {
     next_id: AtomicU64,
     events: broadcast::Sender<Event>,
     activity: Mutex<Activity>,
+    limits: Arc<Limits>,
 }
 
 /// What agents are doing, for a restart that must not interrupt them.
@@ -74,6 +94,7 @@ impl Controller {
         let (events, _) = broadcast::channel(256);
         Self {
             paused: AtomicBool::new(false),
+            limits: Arc::new(Limits::new(events.clone())),
             takeover_detection,
             expected_pointer: Mutex::new(None),
             next_id: AtomicU64::new(1),
@@ -113,6 +134,11 @@ impl Controller {
         }
         activity.running += 1;
         Ok(Running(&self.activity))
+    }
+
+    /// What agents may do for the current job.
+    pub fn limits(&self) -> &Arc<Limits> {
+        &self.limits
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
@@ -177,7 +203,7 @@ impl Controller {
     }
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 

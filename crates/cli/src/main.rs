@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anycomputer_mcp::{ComputerUseServer, http};
-use anycomputer_platform::{Controller, DisplaySelector, LocalComputer, ScreenshotBounds};
+use anycomputer_platform::{App, Controller, DisplaySelector, LocalComputer, NewJob, ScreenshotBounds};
 use clap::{Parser, Subcommand};
 use rmcp::ServiceExt;
 use tokio_util::sync::CancellationToken;
@@ -38,6 +38,13 @@ struct Cli {
     /// Don't pause when the pointer is moved by someone else between actions.
     #[arg(long, global = true, env = "ANYCOMPUTER_NO_TAKEOVER_DETECTION")]
     no_takeover_detection: bool,
+    /// Prototype: let the agent act only in this app, given by what the system calls it: the path
+    /// of its executable on Linux, its bundle identifier on macOS. Repeat it for more apps.
+    #[arg(long = "only-app", global = true, requires = "minutes")]
+    only_apps: Vec<String>,
+    /// Prototype: refuse everything after this many minutes.
+    #[arg(long, global = true, requires = "only_apps")]
+    minutes: Option<u32>,
 }
 
 #[derive(Subcommand)]
@@ -127,6 +134,12 @@ async fn serve(cli: Cli) -> anyhow::Result<()> {
     let display = cli.display.map_or(DisplaySelector::Primary, DisplaySelector::Index);
     let bounds = ScreenshotBounds { max_width: cli.max_width, max_height: cli.max_height };
     let controller = Arc::new(Controller::new(!cli.no_takeover_detection));
+    if let Some(minutes) = cli.minutes {
+        let apps = cli.only_apps.into_iter();
+        let apps = apps.map(|id| App { name: id.rsplit('/').next().unwrap_or(&id).into(), id }).collect();
+        let job = NewJob { name: "From the command line".into(), agent: None, apps, minutes };
+        controller.limits().start(job).map_err(anyhow::Error::msg)?;
+    }
     let computer = Arc::new(LocalComputer::new(display, bounds, controller, None));
     let server = ComputerUseServer::new(computer.clone());
     let result = serve_over(transport, server).await;
@@ -166,7 +179,7 @@ async fn serve_over(transport: Transport, server: ComputerUseServer) -> anyhow::
                 on_signal.cancel();
             });
             let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-            http::serve(addr, server, token, cancel).await?;
+            http::serve(addr, vec![(token, server)], cancel).await?;
         }
     }
     Ok(())

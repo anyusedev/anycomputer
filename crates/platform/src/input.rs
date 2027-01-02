@@ -28,6 +28,8 @@ type JobSender = mpsc::Sender<(Job, Reply)>;
 pub struct Input {
     state: Mutex<Starter>,
     stopping: Arc<AtomicBool>,
+    /// Whether an agent is holding the left button down.
+    left_down: AtomicBool,
 }
 
 /// Whether to cut a job short: because the server is stopping, or because
@@ -179,6 +181,9 @@ impl Input {
     }
 
     pub async fn button(&self, button: enigo::Button, direction: Direction) -> Result<(), Error> {
+        if button == enigo::Button::Left {
+            self.left_down.store(direction == Direction::Press, Ordering::SeqCst);
+        }
         self.run(move |e, _| {
             if direction != Direction::Release {
                 Current::restart_click_count(e)?;
@@ -186,6 +191,14 @@ impl Input {
             e.button(button, direction).map_err(input_err)
         })
         .await
+    }
+
+    /// Let go of the left button, if it is down because of `button`.
+    pub async fn release_left(&self) -> Result<(), Error> {
+        if self.left_down.load(Ordering::SeqCst) {
+            self.button(enigo::Button::Left, Direction::Release).await?;
+        }
+        Ok(())
     }
 
     /// Press at `from`, glide to `to` in small steps (many apps ignore a
@@ -217,28 +230,18 @@ impl Input {
         self.run(move |e, _| with_held(e, &modifiers, |e| e.scroll(amount, axis).map_err(input_err))).await
     }
 
-    pub async fn type_text(&self, text: String) -> Result<(), Error> {
-        self.run(move |e, stop| {
-            let text = text.replace("\r\n", "\n").replace('\r', "\n");
-            let chars: Vec<char> = text.chars().collect();
-            for chunk in chars.chunks(Current::TYPE_AT_ONCE) {
-                type_chunk(e, chunk, stop)?;
-            }
-            Ok(())
-        })
-        .await
+    /// Type one of the `chunks` of a text.
+    pub async fn type_chunk(&self, chunk: Vec<char>) -> Result<(), Error> {
+        self.run(move |e, stop| type_chunk(e, &chunk, stop)).await
     }
 
-    pub async fn press_chords(&self, chords: Vec<Chord>) -> Result<(), Error> {
+    pub async fn press_chord(&self, chord: Chord) -> Result<(), Error> {
         self.run(move |e, stop| {
-            for chord in chords {
-                // Pressing all keys in order and releasing in reverse is
-                // clicking the last one with the others held.
-                with_held(e, &chord.keys, |_| Ok(()))?;
-                pace(2 * chord.keys.len() as u32, stop)?;
-                stop.sleep(Duration::from_millis(15))?;
-            }
-            Ok(())
+            // Pressing all keys in order and releasing in reverse is
+            // clicking the last one with the others held.
+            with_held(e, &chord.keys, |_| Ok(()))?;
+            pace(2 * chord.keys.len() as u32, stop)?;
+            stop.sleep(Duration::from_millis(15))
         })
         .await
     }
@@ -246,6 +249,13 @@ impl Input {
     pub async fn hold_chord(&self, chord: Chord, duration: Duration) -> Result<(), Error> {
         self.run(move |e, stop| with_held(e, &chord.keys, |_| stop.sleep(duration))).await
     }
+}
+
+/// Split a text into parts to type one after the other, with every line break as
+/// one character.
+pub fn chunks(text: &str) -> Vec<Vec<char>> {
+    let chars: Vec<char> = text.replace("\r\n", "\n").replace('\r', "\n").chars().collect();
+    chars.chunks(Current::TYPE_AT_ONCE).map(<[char]>::to_vec).collect()
 }
 
 /// Replace character keys with the keys that type them on the current layout.

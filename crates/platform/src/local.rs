@@ -14,8 +14,9 @@ use enigo::{Axis, Direction, Key};
 use tokio::sync::Mutex;
 
 use crate::controller::{self, Controller};
-use crate::input::Input;
-use crate::keys;
+use crate::input::{self, Input};
+use crate::keys::{self, Chord};
+use crate::limits::{Agent, Permit};
 use crate::os::{Current, Os};
 use crate::screen::{DisplaySelector, Screen, ScreenshotBounds};
 use crate::{Error, audit};
@@ -40,11 +41,17 @@ pub trait ActionGuard: Send + Sync {
 /// Controls this machine's screen, mouse and keyboard.
 pub struct LocalComputer {
     screen: Screen,
-    input: Input,
+    input: Arc<Input>,
     controller: Arc<Controller>,
     guard: Option<Arc<dyn ActionGuard>>,
     /// Held while an action runs, so that two of them never mix.
     turn: Mutex<()>,
+}
+
+/// The same computer, for an agent that is known by how it is connected.
+pub struct AgentComputer {
+    computer: Arc<LocalComputer>,
+    agent: Agent,
 }
 
 impl LocalComputer {
@@ -58,7 +65,12 @@ impl LocalComputer {
         guard: Option<Arc<dyn ActionGuard>>,
     ) -> Self {
         Current::prepare_process();
-        Self { screen: Screen::new(display, bounds), input: Input::default(), controller, guard, turn: Mutex::new(()) }
+        Self { screen: Screen::new(display, bounds), input: Arc::default(), controller, guard, turn: Mutex::new(()) }
+    }
+
+    /// What to give an agent, so that its actions are known to be its own.
+    pub fn for_agent(self: &Arc<Self>, agent: Agent) -> AgentComputer {
+        AgentComputer { computer: self.clone(), agent }
     }
 
     /// Call this before the process exits, so that the keyboard is left as it
@@ -67,32 +79,41 @@ impl LocalComputer {
         self.input.close();
     }
 
-    fn guard_pointer(&self, point: (i32, i32)) -> Result<(), Error> {
-        Current::check_pointer_target(point)?;
-        match &self.guard {
-            Some(g) => g.check_pointer(point).map_err(Error::Refused),
-            None => Ok(()),
+    fn guard_pointer(&self, points: &[(i32, i32)], permit: &Permit) -> Result<(), Error> {
+        for point in points {
+            Current::check_pointer_target(*point)?;
+            if let Some(guard) = &self.guard {
+                guard.check_pointer(*point).map_err(Error::Refused)?;
+            }
         }
+        permit.check_points(points)
     }
 
-    fn guard_keyboard(&self) -> Result<(), Error> {
+    fn guard_keyboard(&self, permit: &Permit) -> Result<(), Error> {
         Current::check_keyboard_target()?;
-        match &self.guard {
-            Some(g) => g.check_keyboard().map_err(Error::Refused),
-            None => Ok(()),
+        if let Some(guard) = &self.guard {
+            guard.check_keyboard().map_err(Error::Refused)?;
         }
+        permit.check_focus()
+    }
+
+    fn guard_chord(&self, chord: &Chord, permit: &Permit) -> Result<(), Error> {
+        self.guard_keyboard(permit)?;
+        permit.check_shortcut(Current::is_system_shortcut(&chord.keys))
     }
 
     /// Resolve where a pointer action will land (a screenshot coordinate, or
     /// the current pointer), check it with the guard, and move there.
-    async fn aim(&self, at: Option<Point>) -> Result<(), Error> {
+    async fn aim(&self, at: Option<Point>, permit: &Permit<'_>) -> Result<(), Error> {
         let target = match at {
             Some(Point { x, y }) => self.screen.map()?.to_logical(x, y)?,
             None => self.input.location().await?,
         };
-        self.guard_pointer(target)?;
+        self.guard_pointer(&[target], permit)?;
         if at.is_some() {
             self.move_to(target).await?;
+            // Something may have opened there because the pointer came.
+            permit.check_points(&[target])?;
         }
         Ok(())
     }
@@ -110,21 +131,36 @@ impl LocalComputer {
         }
     }
 
-    async fn left_button(&self, direction: Direction, at: Option<Point>) -> Result<Outcome, Error> {
-        self.aim(at).await?;
+    async fn left_button(
+        &self,
+        direction: Direction,
+        at: Option<Point>,
+        permit: &Permit<'_>,
+    ) -> Result<Outcome, Error> {
+        self.aim(at, permit).await?;
+        if direction == Direction::Press
+            && let Some(job) = permit.job()
+        {
+            // The agent can't let go of it any more once the job is over.
+            let (input, limits) = (self.input.clone(), permit.limits().clone());
+            tokio::spawn(async move {
+                limits.revoked(Some(job)).await;
+                let _ = input.release_left().await;
+            });
+        }
         self.input.button(enigo::Button::Left, direction).await?;
         self.sync_pointer().await;
         Ok(Outcome::Done(Done {}))
     }
 
     /// Carry out an action that the controller has admitted.
-    async fn run(&self, action: Option<Action>) -> Result<Outcome, Error> {
+    async fn run(&self, action: Action, permit: &Permit<'_>) -> Result<Outcome, Error> {
         Current::check_desktop()?;
         match check(action)? {
-            Action::Screenshot(_) => return Ok(Outcome::Image(self.screen.screenshot()?)),
+            Action::Screenshot(_) => return Ok(Outcome::Image(self.screen.screenshot(permit)?)),
             Action::Zoom(Zoom { region }) => {
                 let Region { left, top, right, bottom } = region.ok_or_else(|| missing("region"))?;
-                return Ok(Outcome::Image(self.screen.zoom([left, top, right, bottom])?));
+                return Ok(Outcome::Image(self.screen.zoom([left, top, right, bottom], permit)?));
             }
             Action::GetInfo(_) => return Ok(info()),
             Action::GetCursorPosition(_) => {
@@ -135,13 +171,15 @@ impl LocalComputer {
             Action::Click(click) => {
                 let button = mouse_button(click.button())?;
                 let modifiers = parse_modifiers(&click.modifiers)?;
-                self.aim(click.at).await?;
+                self.aim(click.at, permit).await?;
                 self.input.click(button, click.count, modifiers).await?;
                 self.sync_pointer().await;
             }
             Action::MouseMove(MouseMove { to }) => {
                 let to = to.ok_or_else(|| missing("coordinate"))?;
                 let target = self.screen.map()?.to_logical(to.x, to.y)?;
+                // Agents may move over the app's own window, but not out of a job.
+                permit.check_points(&[target])?;
                 self.move_to(target).await?;
             }
             Action::LeftDrag(LeftDrag { from, to }) => {
@@ -152,31 +190,35 @@ impl LocalComputer {
                     None => self.input.location().await?,
                 };
                 let to = map.to_logical(to.x, to.y)?;
-                self.guard_pointer(from)?;
-                self.guard_pointer(to)?;
+                self.guard_pointer(&[from, to], permit)?;
                 self.input.drag(from, to).await?;
                 self.controller.pointer_moved(to);
             }
-            Action::LeftMouseDown(LeftMouseDown { at }) => return self.left_button(Direction::Press, at).await,
-            Action::LeftMouseUp(LeftMouseUp { at }) => return self.left_button(Direction::Release, at).await,
+            Action::LeftMouseDown(LeftMouseDown { at }) => return self.left_button(Direction::Press, at, permit).await,
+            Action::LeftMouseUp(LeftMouseUp { at }) => return self.left_button(Direction::Release, at, permit).await,
             Action::Scroll(scroll) => {
                 let (amount, axis) = wheel(scroll.direction(), scroll.amount)?;
                 let modifiers = parse_modifiers(&scroll.modifiers)?;
-                self.aim(scroll.at).await?;
+                self.aim(scroll.at, permit).await?;
                 self.input.scroll(amount, axis, modifiers).await?;
             }
             Action::TypeText(TypeText { text }) => {
-                self.guard_keyboard()?;
-                self.input.type_text(text).await?;
+                self.guard_keyboard(permit)?;
+                for chunk in input::chunks(&text) {
+                    // Another window may have taken the focus.
+                    permit.check_focus()?;
+                    self.input.type_chunk(chunk).await?;
+                }
             }
             Action::PressKeys(PressKeys { keys }) => {
-                let chords = keys::parse_sequence(&keys)?;
-                self.guard_keyboard()?;
-                self.input.press_chords(chords).await?;
+                for chord in keys::parse_sequence(&keys)? {
+                    self.guard_chord(&chord, permit)?;
+                    self.input.press_chord(chord).await?;
+                }
             }
             Action::HoldKeys(HoldKeys { keys, seconds }) => {
                 let chord = keys::parse_chord(keys.trim())?;
-                self.guard_keyboard()?;
+                self.guard_chord(&chord, permit)?;
                 self.input.hold_chord(chord, Duration::from_secs_f64(seconds)).await?;
             }
         }
@@ -184,7 +226,7 @@ impl LocalComputer {
     }
 
     /// Check with the controller, do it, and record it in the audit stream.
-    async fn perform_audited(&self, action: Option<Action>) -> Result<Outcome, Error> {
+    async fn perform_audited(&self, agent: Option<&Agent>, action: Option<Action>) -> Result<Outcome, Error> {
         let (name, detail) = match &action {
             Some(action) => (audit::name(action), audit::detail(action)),
             None => ("unknown", String::new()),
@@ -203,9 +245,24 @@ impl LocalComputer {
         }
         let moves_pointer = action.as_ref().is_some_and(moves_pointer);
         let mut cancelled = Cancelled { controller: &self.controller, name, detail: Some(detail), moves_pointer };
-        let result = self.run(action).await;
+        let result = match &action {
+            None => Err(Error::Unsupported("action")),
+            Some(action) => match self.controller.limits().admit(agent, action) {
+                Err(e) => Err(e),
+                Ok(permit) => tokio::select! {
+                    biased;
+                    result = self.run(action.clone(), &permit) => result,
+                    _ = permit.revoked() => {
+                        // It may have left the pointer anywhere.
+                        self.controller.forget_pointer();
+                        Err(permit.ended())
+                    }
+                },
+            },
+        };
         let outcome = match &result {
             Ok(_) => controller::Outcome::Ok,
+            Err(e @ Error::OutsideLimits(_)) => controller::Outcome::Blocked(e.to_string()),
             Err(e) => controller::Outcome::Failed(e.to_string()),
         };
         self.controller.record(name, cancelled.detail.take().unwrap_or_default(), outcome);
@@ -233,18 +290,32 @@ impl Drop for Cancelled<'_> {
     }
 }
 
-#[async_trait::async_trait]
-impl Computer for LocalComputer {
-    async fn perform(&self, request: PerformRequest) -> PerformResponse {
+impl LocalComputer {
+    async fn perform_for(&self, agent: Option<&Agent>, request: PerformRequest) -> PerformResponse {
         // Not something that an agent does, so it isn't checked or recorded.
         if let Some(Action::GetInfo(_)) = request.action {
             return info().into();
         }
         let _turn = self.turn.lock().await;
-        match self.perform_audited(request.action).await {
+        match self.perform_audited(agent, request.action).await {
             Ok(outcome) => outcome.into(),
             Err(e) => Outcome::Error(e.into()).into(),
         }
+    }
+}
+
+/// For agents that have no key of their own.
+#[async_trait::async_trait]
+impl Computer for LocalComputer {
+    async fn perform(&self, request: PerformRequest) -> PerformResponse {
+        self.perform_for(None, request).await
+    }
+}
+
+#[async_trait::async_trait]
+impl Computer for AgentComputer {
+    async fn perform(&self, request: PerformRequest) -> PerformResponse {
+        self.computer.perform_for(Some(&self.agent), request).await
     }
 }
 
@@ -303,8 +374,7 @@ fn parse_modifiers(modifiers: &str) -> Result<Vec<Key>, Error> {
 }
 
 /// Check that we know the action, and the limits that the protocol sets.
-fn check(action: Option<Action>) -> Result<Action, Error> {
-    let action = action.ok_or(Error::Unsupported("action"))?;
+fn check(action: Action) -> Result<Action, Error> {
     let problem = match &action {
         Action::Click(click) if !(1..=MAX_CLICKS).contains(&click.count) => {
             format!("the click count must be 1-{MAX_CLICKS}")
@@ -332,10 +402,10 @@ mod tests {
         let scroll = |amount| Action::Scroll(Scroll { amount, ..Default::default() });
         let hold = |seconds| Action::HoldKeys(HoldKeys { keys: "shift".into(), seconds });
         for ok in [click(3), scroll(1), scroll(50), hold(0.0), hold(10.0)] {
-            assert_eq!(check(Some(ok.clone())), Ok(ok));
+            assert_eq!(check(ok.clone()), Ok(ok));
         }
         for bad in [click(0), click(4), scroll(0), scroll(51), hold(-1.0), hold(f64::NAN)] {
-            assert!(matches!(check(Some(bad.clone())), Err(Error::InvalidArgument(_))), "{bad:?}");
+            assert!(matches!(check(bad.clone()), Err(Error::InvalidArgument(_))), "{bad:?}");
         }
     }
 
@@ -358,7 +428,6 @@ mod tests {
     /// Values that a newer caller may send. They must not become something else.
     #[test]
     fn refuses_what_it_does_not_know() {
-        assert!(matches!(check(None), Err(Error::Unsupported(_))));
         let click = Click { button: 99, ..Default::default() };
         assert!(matches!(mouse_button(click.button()), Err(Error::Unsupported(_))));
         let scroll = Scroll { direction: 99, ..Default::default() };

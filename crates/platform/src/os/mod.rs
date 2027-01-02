@@ -9,6 +9,7 @@ use xcap::Monitor;
 
 use crate::Error;
 use crate::input::input_err;
+use crate::windows::Window;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -86,6 +87,22 @@ pub(crate) trait Os {
     /// Fail if the system would drop keyboard input right now.
     fn check_keyboard_target() -> Result<(), Error> {
         Ok(())
+    }
+
+    /// Everything on the screen, front first. Without this, a job refuses all
+    /// actions.
+    fn windows() -> Result<Vec<Window>, Error> {
+        Err(Error::Refused("the limits of a job don't work on this system yet, so they refuse everything".into()))
+    }
+
+    /// What gets keys now, if anything does.
+    fn focused_window() -> Result<Option<Window>, Error> {
+        Self::windows().map(|_| None)
+    }
+
+    /// Whether the system acts on these keys itself, whichever app has the focus.
+    fn is_system_shortcut(_keys: &[Key]) -> bool {
+        true
     }
 
     /// Physical pixels per logical one.

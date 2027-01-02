@@ -308,7 +308,9 @@ impl ComputerUseServer {
     instructions = "Controls this computer's screen, mouse and keyboard. Take a screenshot first; \
         every coordinate is in pixels of the latest screenshot. A pink frame or \"Agent in control\" label on screen is this \
         server's own indicator: ignore it; clicks pass through it. Take a new screenshot after actions \
-        to check their effect. If a tool says control is paused, stop and ask the user to resume it."
+        to check their effect. If a tool says control is paused, stop and ask the user to resume it. \
+        The user can limit a job to some apps and a time: then the rest of the screen is black, and everything \
+        outside the job is refused. Stay inside it, and don't look for ways around it."
 )]
 impl ServerHandler for ComputerUseServer {
     /// Like the one that `tool_handler` makes, but it drops the call when the

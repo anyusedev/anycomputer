@@ -15,6 +15,7 @@
 //! physical space for zoom crops.
 
 use std::io::Cursor;
+use std::ops::Range;
 use std::sync::Mutex;
 
 use anycomputer_protocol::v1::Image;
@@ -24,7 +25,9 @@ use image::{ImageEncoder, RgbaImage};
 use xcap::Monitor;
 
 use crate::Error;
+use crate::limits::{Permit, View};
 use crate::os::{Current, Os};
+use crate::windows::Rect;
 
 /// Largest screenshot we send to the model, in pixels. Larger screens are
 /// downscaled to fit (keeping aspect ratio); smaller ones are sent as-is.
@@ -96,6 +99,22 @@ impl ScreenMap {
         let x = ((lx - self.origin_x) as f64 * self.shot_width as f64 / self.logical_width as f64).floor() as i32;
         let y = ((ly - self.origin_y) as f64 * self.shot_height as f64 / self.logical_height as f64).floor() as i32;
         self.check(x, y).ok().map(|_| (x, y))
+    }
+
+    /// Logical rectangle -> the columns and rows of the raw capture that it covers,
+    /// and, if `outward`, the ones that it covers in part.
+    fn to_pixels(self, rect: Rect, outward: bool) -> (Range<usize>, Range<usize>) {
+        let along = |from: i32, to: i32, origin: i32, logical: u32, physical: u32| {
+            let pixel = |at: i32| f64::from(at - origin) * f64::from(physical) / f64::from(logical);
+            let (from, to) = (pixel(from), pixel(to));
+            let (from, to) = if outward { (from.floor(), to.ceil()) } else { (from.ceil(), to.floor()) };
+            let (from, to) = (from.clamp(0.0, physical.into()), to.clamp(0.0, physical.into()));
+            from as usize..to.max(from) as usize
+        };
+        (
+            along(rect.left, rect.right, self.origin_x, self.logical_width, self.physical_width),
+            along(rect.top, rect.bottom, self.origin_y, self.logical_height, self.physical_height),
+        )
     }
 
     /// Screenshot-space rectangle `[x1, y1, x2, y2]` -> physical crop `(x, y, w, h)`.
@@ -179,17 +198,24 @@ impl Screen {
         self.map_for(&self.monitor()?, None)
     }
 
-    fn capture_raw(&self) -> Result<(RgbaImage, ScreenMap), Error> {
+    /// What the job doesn't include is black.
+    fn capture_raw(&self, permit: &Permit) -> Result<(RgbaImage, ScreenMap), Error> {
         Current::check_capture()?;
         let monitor = self.monitor()?;
-        let raw = monitor.capture_image().map_err(Error::capture)?;
+        // Windows can move during the capture. So show only what is allowed both
+        // before and after it.
+        let before = permit.view()?;
+        let mut raw = monitor.capture_image().map_err(Error::capture)?;
         let map = self.map_for(&monitor, Some((raw.width(), raw.height())))?;
+        for view in [before, permit.view()?].into_iter().flatten() {
+            hide_outside(&mut raw, &map, &view);
+        }
         *self.last_map.lock().unwrap() = Some(map);
         Ok((raw, map))
     }
 
-    pub fn screenshot(&self) -> Result<Image, Error> {
-        let (raw, map) = self.capture_raw()?;
+    pub fn screenshot(&self, permit: &Permit) -> Result<Image, Error> {
+        let (raw, map) = self.capture_raw(permit)?;
         let img = if (raw.width(), raw.height()) == (map.shot_width, map.shot_height) {
             raw
         } else {
@@ -200,13 +226,33 @@ impl Screen {
 
     /// Full-resolution crop of a screenshot-space region, scaled to fit the
     /// screenshot bounds. Coordinates for later actions stay in screenshot space.
-    pub fn zoom(&self, region: [i32; 4]) -> Result<Image, Error> {
-        let (raw, map) = self.capture_raw()?;
+    pub fn zoom(&self, region: [i32; 4], permit: &Permit) -> Result<Image, Error> {
+        let (raw, map) = self.capture_raw(permit)?;
         let (x, y, w, h) = map.to_physical_rect(region)?;
         let crop = imageops::crop_imm(&raw, x, y, w, h).to_image();
         let (tw, th) = fit_within((w, h), self.bounds);
         let img = if (tw, th) == (w, h) { crop } else { imageops::resize(&crop, tw, th, FilterType::Lanczos3) };
         encode(&img)
+    }
+}
+
+/// Make everything black that the agent may not see.
+fn hide_outside(image: &mut RgbaImage, map: &ScreenMap, view: &View) {
+    let (width, height) = (image.width() as usize, image.height() as usize);
+    let mut shown = vec![false; width * height];
+    // From back to front, so that each window covers what is behind it.
+    for (rects, allowed) in view.0.iter().rev() {
+        for rect in rects {
+            let (columns, rows) = map.to_pixels(*rect, !allowed);
+            for row in rows {
+                shown[row * width..][columns.clone()].fill(*allowed);
+            }
+        }
+    }
+    for (pixel, shown) in image.pixels_mut().zip(shown) {
+        if !shown {
+            pixel.0 = [0, 0, 0, 255];
+        }
     }
 }
 
@@ -255,6 +301,21 @@ mod tests {
             assert_eq!(m.locate(lx, ly), Some((x, y)));
         }
         assert_eq!(m.locate(0, 0), None, "point on another display");
+    }
+
+    #[test]
+    fn hides_what_is_not_allowed() {
+        // Two pixels per point, on a display that starts at (10, 0).
+        let map = ScreenMap::new((10, 0), (4, 2), (8, 4), ScreenshotBounds::default());
+        let rect = |left, right| vec![Rect { left, top: 0, right, bottom: 2 }];
+        // An allowed window on the left half reaches past the edge, and another
+        // app covers a part of it.
+        let view = View(vec![(rect(11, 12), false), (rect(0, 12), true)]);
+        let mut image = RgbaImage::from_pixel(8, 4, image::Rgba([9, 9, 9, 255]));
+        hide_outside(&mut image, &map, &view);
+        let rows: Vec<String> =
+            image.rows().map(|row| row.map(|p| if p.0[0] == 9 { '#' } else { '.' }).collect()).collect();
+        assert_eq!(rows, ["##......"; 4]);
     }
 
     #[test]

@@ -16,14 +16,15 @@ mod indicator;
 mod settings;
 mod updates;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use anycomputer_mcp::{ComputerUseServer, http};
 use anycomputer_platform::{
-    ActionGuard, Controller, DisplaySelector, Event, LocalComputer, PauseReason, Permissions, ScreenshotBounds,
+    ActionGuard, Agent, Change, Controller, DisplaySelector, Event, Job, LocalComputer, NewJob, OpenApp, PauseReason,
+    Permissions, ScreenshotBounds,
 };
 use serde::Serialize;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
@@ -43,10 +44,14 @@ const PAUSE_HOTKEY: &str = "CmdOrCtrl+Shift+Escape";
 #[cfg(windows)]
 const PAUSE_HOTKEY: &str = "Ctrl+Alt+Escape";
 const RECENT_EVENTS: usize = 200;
+/// The agents that get a key of their own, which is how a job knows them, with the
+/// file that holds it.
+const AGENTS: [(&str, &str, &str); 3] =
+    [("claude", "Claude Code", "token-claude"), ("codex", "Codex", "token-codex"), ("json", "Other agents", "token")];
 
 struct AppState {
     controller: Arc<Controller>,
-    token: String,
+    agents: Vec<(Agent, String)>,
     /// Set if the server could not start (no input permission, port taken...).
     server_error: Arc<Mutex<Option<String>>>,
     /// Set if the pause hotkey could not be registered (another app has it).
@@ -58,6 +63,14 @@ struct AppState {
 }
 
 impl AppState {
+    /// Remember the limits of the job.
+    fn save_job(&self) {
+        let job = self.controller.limits().job();
+        if let Err(e) = self.settings.update(|s| s.job = job) {
+            tracing::error!("can't save the limits of the job: {e}");
+        }
+    }
+
     /// Remember whether control is paused.
     fn save_paused(&self) {
         let paused = self.controller.is_paused();
@@ -79,7 +92,10 @@ struct TrayItems {
 struct Snapshot {
     paused: bool,
     url: String,
-    token: String,
+    /// By the id of the agent.
+    tokens: HashMap<String, String>,
+    agents: Vec<Agent>,
+    job: Option<Job>,
     hotkey: &'static str,
     server_error: Option<String>,
     hotkey_error: Option<String>,
@@ -95,7 +111,9 @@ fn get_state(app: AppHandle, state: State<'_, AppState>) -> Snapshot {
     Snapshot {
         paused: state.controller.is_paused(),
         url: format!("http://127.0.0.1:{PORT}/mcp"),
-        token: state.token.clone(),
+        tokens: state.agents.iter().map(|(agent, token)| (agent.id.clone(), token.clone())).collect(),
+        agents: state.agents.iter().map(|(agent, _)| agent.clone()).collect(),
+        job: state.controller.limits().job(),
         hotkey: PAUSE_HOTKEY,
         server_error: state.server_error.lock().unwrap().clone(),
         hotkey_error: state.hotkey_error.clone(),
@@ -114,6 +132,34 @@ fn set_paused(paused: bool, state: State<'_, AppState>) {
     } else {
         state.controller.resume();
     }
+}
+
+// Jobs. Only this window calls these, and agents may not operate it.
+
+/// The apps to choose from: the ones that have a window.
+#[tauri::command]
+async fn open_apps() -> Result<Vec<OpenApp>, String> {
+    anycomputer_platform::open_apps()
+}
+
+#[tauri::command]
+fn start_job(job: NewJob, state: State<'_, AppState>) -> Result<(), String> {
+    state.controller.limits().start(job).map(|_| ())
+}
+
+#[tauri::command]
+fn end_job(state: State<'_, AppState>) {
+    state.controller.limits().end();
+}
+
+#[tauri::command]
+fn remove_limits(state: State<'_, AppState>) {
+    state.controller.limits().remove();
+}
+
+#[tauri::command]
+fn approve(refusal: u64, change: Change, state: State<'_, AppState>) -> Result<(), String> {
+    state.controller.limits().approve(refusal, change)
 }
 
 #[tauri::command]
@@ -177,8 +223,8 @@ fn window_rect(w: &tauri::WebviewWindow) -> Option<(i32, i32, i32, i32)> {
 }
 
 /// Read the saved token, or create one readable only by this user.
-fn load_or_create_token(dir: &Path) -> anyhow::Result<String> {
-    let path = dir.join("token");
+fn load_or_create_token(dir: &Path, file: &str) -> anyhow::Result<String> {
+    let path = dir.join(file);
     if let Ok(t) = std::fs::read_to_string(&path) {
         let t = t.trim().to_string();
         if t.len() >= 32 {
@@ -318,14 +364,30 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![get_state, set_paused, request_screen_recording])
+        .invoke_handler(tauri::generate_handler![
+            get_state,
+            set_paused,
+            request_screen_recording,
+            open_apps,
+            start_job,
+            end_job,
+            remove_limits,
+            approve
+        ])
         .setup(move |app| {
             let handle = app.handle().clone();
             let data_dir = app.path().app_data_dir()?;
-            let token = load_or_create_token(&data_dir)?;
+            let agents = AGENTS.iter().map(|&(id, name, file)| {
+                let agent = Agent { id: id.into(), name: name.into() };
+                Ok((agent, load_or_create_token(&data_dir, file)?))
+            });
+            let agents = agents.collect::<anyhow::Result<Vec<_>>>()?;
             let settings = Arc::new(SettingsFile::load(&data_dir));
             if settings.get().paused {
                 controller.pause(PauseReason::User);
+            }
+            if let Some(job) = settings.get().job {
+                controller.limits().restore(job);
             }
             // If another app holds the hotkey, start anyway and say so.
             let hotkey_error = handle
@@ -344,7 +406,7 @@ fn main() {
             let updates = Updates::new(&handle, controller.clone(), settings.clone());
             let state = AppState {
                 controller: controller.clone(),
-                token: token.clone(),
+                agents: agents.clone(),
                 server_error: Arc::new(Mutex::new(None)),
                 hotkey_error,
                 recent: Arc::new(Mutex::new(VecDeque::with_capacity(RECENT_EVENTS))),
@@ -356,11 +418,14 @@ fn main() {
             // Forward audit events to the window, the tray and the on-screen indicator.
             let indicator = Arc::new(indicator::Indicator::new(&handle, controller.clone())?);
             let ticker = indicator.clone();
+            let limits = controller.limits().clone();
             tauri::async_runtime::spawn(async move {
                 let mut every = tokio::time::interval(std::time::Duration::from_secs(1));
                 loop {
                     every.tick().await;
                     ticker.tick();
+                    // Notices when the job's time is up, and tells the window.
+                    limits.job();
                 }
             });
             let mut events = controller.subscribe();
@@ -383,7 +448,12 @@ fn main() {
                                 state.save_paused();
                             }
                         }
-                        Event::Action { .. } => {}
+                        Event::Job { .. } => {
+                            if let Some(state) = events_handle.try_state::<AppState>() {
+                                state.save_job();
+                            }
+                        }
+                        Event::Action { .. } | Event::Refused(_) => {}
                     }
                     {
                         let mut r = recent.lock().unwrap();
@@ -403,13 +473,16 @@ fn main() {
             let computer =
                 Arc::new(LocalComputer::new(DisplaySelector::Primary, bounds, controller.clone(), Some(guard)));
             app.manage(computer.clone());
-            let server = ComputerUseServer::new(computer);
+            let servers = agents
+                .into_iter()
+                .map(|(agent, token)| (token, ComputerUseServer::new(Arc::new(computer.for_agent(agent)))));
+            let servers = servers.collect();
             let error_slot = state.server_error.clone();
             let cancel = state.cancel.clone();
             let err_handle = handle.clone();
             let server = tauri::async_runtime::spawn(async move {
                 let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, PORT));
-                if let Err(e) = http::serve(addr, server, token, cancel).await {
+                if let Err(e) = http::serve(addr, servers, cancel).await {
                     tracing::error!("MCP server stopped: {e:#}");
                     *error_slot.lock().unwrap() = Some(format!("MCP server stopped: {e:#}"));
                     let _ = err_handle.emit("server-error", ());
@@ -443,6 +516,7 @@ fn main() {
             if let RunEvent::Exit = event {
                 if let Some(state) = app.try_state::<AppState>() {
                     state.save_paused();
+                    state.save_job();
                 }
                 if let Some(computer) = app.try_state::<Arc<LocalComputer>>() {
                     computer.close();

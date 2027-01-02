@@ -49,3 +49,13 @@ li { padding: 2px 0; }
 #log .tool { font-weight: 600; }
 #log li.blocked .tool, #log li.failed .tool, #log li.paused { color: var(--warn); }
 #log li.notice { grid-template-columns: 64px 1fr; font-weight: 600; }
+#job label { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+#job fieldset { border: 1px solid var(--border); border-radius: 6px; margin: 8px 0; padding: 6px 10px; }
+#job fieldset label { margin: 4px 0; }
+#job input:not([type]), #job select { font: inherit; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); }
+#job-name { flex: 1; }
+#job-title { font-weight: 600; margin: 0 0 8px; }
+.warning { color: var(--warn); margin: 6px 0; }
+.tag { font-size: 11px; font-weight: 400; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 1px 7px; }
+.refusal { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 10px; margin-bottom: 10px; }
+.refusal p { margin: 0 0 8px; }
