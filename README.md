@@ -60,7 +60,7 @@ calls by adding `computer_` (see
 
 | Tool | Input |
 |---|---|
-| `computer_screenshot` | – (returns a PNG, at most 1920×1080 by default) |
+| `computer_screenshot` | – (returns a PNG, or a JPEG if that is over 0.7 MB; at most 1920×1080 by default) |
 | `computer_zoom` | `region: [x1, y1, x2, y2]`: full-resolution view of part of the screen |
 | `computer_left_click`, `computer_right_click`, `computer_middle_click`, `computer_double_click`, `computer_triple_click` | `coordinate?: [x, y]`, `text?`: modifiers to hold, e.g. `"shift"` |
 | `computer_mouse_move` | `coordinate` |
@@ -265,7 +265,7 @@ Needs macOS 15 or later, on Apple Silicon or Intel.
 
 The app (or the terminal running the binary [without it](#without-the-app)) needs
 two permissions in System Settings → Privacy & Security. The app's window shows
-which are missing:
+which are on, and has a button for each that opens the right page:
 
 - **Screen & System Audio Recording**, to take screenshots.
 - Permission to control the Mac, to use the mouse and keyboard. Its name
@@ -278,12 +278,14 @@ which are missing:
   | 27.3 and later | **System & App Protection Override** |
 
   From 27.3 on, "Accessibility" is a separate list for assistive apps only.
-  You can also limit the permission to certain apps there; anycomputer hasn't
-  been tested with such a limit.
+  There you have to add anycomputer with the **+** button. You can also limit
+  the permission to certain apps; anycomputer hasn't been tested with such a
+  limit, and its window says "Some apps" then.
 
 Grants are tied to the code signature. Releases are signed with a Developer
 ID, so they keep the grants when they update. Other builds have to be granted
-again every time.
+again every time. System Settings then still shows anycomputer as on, for the old
+build: remove it there with **−**, and add it again with **+**.
 
 ### Windows
 
@@ -439,8 +441,9 @@ not while an agent is active, not with a changed file or only one valid
 signature, not into an older version, and without forgetting that control was
 paused. The script needs `minisign` 2. CI runs it on macOS, Ubuntu and Windows.
 
-On macOS, the screen recording permission takes effect after the app
-restarts; the one to control the Mac takes effect immediately.
+On macOS, the screen recording permission may only take effect after the app
+restarts, and then its window offers that; the one to control the Mac takes
+effect immediately.
 
 ## Release a version
 
