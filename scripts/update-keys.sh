@@ -32,10 +32,13 @@ copy() { # puts its input on the clipboard, but not on other devices or in clipb
 clear_clipboard() { pbcopy < /dev/null; }
 # Whatever happens from then on, the line doesn't stay there.
 clear_clipboard_at_exit() { trap 'rm -rf "$work"; clear_clipboard' EXIT; }
-ask() { # <text>: wait for the person
-  osascript -e 'on run {message}' \
-    -e 'display dialog message with title "anycomputer update keys" buttons {"Cancel", "Done"} default button "Done"' \
-    -e 'end run' "$1" >/dev/null || fail "Cancelled."
+ask() { # <text> [<another button>]: wait for the person; fails if they click the other button
+  local buttons='{"Cancel", "Done"}' answer
+  [ $# = 1 ] || buttons="{\"Cancel\", \"$2\", \"Done\"}"
+  answer=$(osascript -e 'on run {message}' -e 'activate' \
+    -e "display dialog message with title \"anycomputer update keys\" buttons $buttons default button \"Done\" cancel button \"Cancel\"" \
+    -e 'end run' "$1") || fail "Cancelled."
+  [[ $answer == *:Done ]]
 }
 check() { # <files with public keys>...; sets $secret to the line on the clipboard, and $found to the file it fits
   local text
@@ -69,18 +72,22 @@ case ${1:-} in
     [ ! -f $public ] || fail "There already are new keys: $public"
     new_keys "$work"
     clear_clipboard_at_exit
-    copy < "$work/secret.txt"
-    # Only what gets saved counts from here on.
+    # Not in a file while a dialog waits.
+    secret=$(cat "$work/secret.txt")
     rm "$work"/*.key "$work/secret.txt"
     open -a Passwords
     label="anycomputer update keys $(date '+%Y-%m-%d %H:%M')"
-    ask "In Passwords, add a new password:
+    while
+      printf %s "$secret" | copy
+      ! ask "In Passwords, add a new password, and paste into its password field first. The line is already copied. Then type the rest by hand:
 
 Website or label: $label
 User name: release
-Password: paste it
 
-Save it, then click Done."
+Save it, and only then click Done. If you copied something else in between, click Copy again." "Copy again"
+    do :; done
+    # Only what was saved counts from here on.
+    secret=
     clear_clipboard
     message="Now copy the password of that entry in Passwords, then click Done. This checks that it was saved completely."
     while ask "$message"; ! check "$work/public.txt"; do
