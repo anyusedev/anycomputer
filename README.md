@@ -261,7 +261,8 @@ which are on, and has a button for each that opens the right page:
 
 Grants are tied to the code signature. Releases are signed with a Developer
 ID, so they keep the grants when they update. Other builds have to be granted
-again every time.
+again every time. System Settings then still shows anycomputer as on, for the old
+build: remove it there with **−**, and add it again with **+**.
 
 ### Windows
 

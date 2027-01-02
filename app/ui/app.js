@@ -113,16 +113,23 @@ function renderPermissions() {
   $("perm-control-name").textContent = perms.control_pane;
   $("open-control").hidden = perms.control === "on";
 
-  const help = [];
-  if (restart) help.push("Screen recording is allowed, and works once anycomputer restarts.");
-  if (!perms.screen_recording && !restart)
-    help.push("For Screen & System Audio Recording, turn on anycomputer in the list that opens.");
+  // Each step names its list, as people mix them up. An entry from a build with
+  // another signature looks on there, but macOS still refuses this one.
+  const again = "Already on there? Remove it with − and add it again with +.";
+  const screenList = "In the Screen & System Audio Recording list";
+  const controlList = `In the ${perms.control_pane} list`;
+  let help = "";
+  if (restart) help = "Allowed. It works once anycomputer restarts.";
+  else if (!perms.screen_recording) help = `${screenList}, turn on anycomputer. ${again}`;
+  $("perm-screen-help").textContent = help;
+
+  help = "";
   if (perms.control === "some_apps")
-    help.push("anycomputer may not work if it can control only some apps. Choose Bypass System Protections for it.");
+    help = `anycomputer may not work if it can control only some apps. ${controlList}, choose Bypass System Protections for it.`;
   else if (perms.control === "off" && perms.control_by_hand)
-    help.push(`For ${perms.control_pane}, add anycomputer with the + button, then choose Bypass System Protections.`);
-  else if (perms.control === "off") help.push(`For ${perms.control_pane}, turn on anycomputer in the list that opens.`);
-  $("perm-help").textContent = help.join(" ");
+    help = `${controlList}, add anycomputer with + and choose Bypass System Protections. ${again}`;
+  else if (perms.control === "off") help = `${controlList}, turn on anycomputer. ${again}`;
+  $("perm-control-help").textContent = help;
 }
 
 function time(ms) {
