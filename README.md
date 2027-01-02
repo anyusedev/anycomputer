@@ -131,7 +131,8 @@ After an update, agents that were connected to the app have to connect again.
 ## Download a build
 
 Every push to `main` and every pull request runs the `presubmit` GitHub
-Actions workflow. Its run page has four artifacts:
+Actions workflow. Its run page has four builds to download (and
+`anycomputer-macos-tests`, which only the workflow uses):
 
 - `anycomputer-macos`: a universal (Apple Silicon + Intel) `.dmg`, the
   same app as a `.tar.gz`, and the CLI.
