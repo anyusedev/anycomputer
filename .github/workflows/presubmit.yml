@@ -346,9 +346,10 @@ jobs:
         run: scripts/test-update.sh
 
   # The only check that `main` requires: every other job has to be in `needs`.
-  # It always runs, as GitHub counts a required check that is skipped as passed.
+  # It always runs, as GitHub counts a required check that is skipped as passed,
+  # except after a push to main, where nothing is left to merge and jobs are skipped.
   all-passed:
-    if: always()
+    if: always() && github.event_name != 'push'
     needs: [protocol, check, macos, macos-versions, linux, windows, mcpb, mcpb-test, update]
     runs-on: ubuntu-24.04
     steps:
