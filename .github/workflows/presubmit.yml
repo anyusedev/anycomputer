@@ -183,6 +183,13 @@ jobs:
       # Drives the runner's real pointer and keyboard, through the CLI and the app.
       - name: End-to-end test on the desktop
         run: ANYCOMPUTER_APP="$PWD/anycomputer.app/Contents/MacOS/anycomputer-app" tests/desktop --ignored
+      - name: Keep what the test saw last
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screen-${{ matrix.os }}
+          path: target/tmp/screen.png
+          if-no-files-found: ignore
       - name: Test the extension for Claude Desktop
         run: |
           npm install --no-audit --no-fund --prefix mcpb-tools @anthropic-ai/mcpb@2.1.2
