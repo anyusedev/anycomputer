@@ -68,17 +68,23 @@ func axTests(_ w: Win, button: String) {
 
 
 func ns(_ t: NSEvent.EventType, _ w: Win, _ at: CGPoint, _ clicks: Int) -> CGEvent { NSEvent.mouseEvent(with: t, location: NSPoint(x: at.x, y: w.r.height - at.y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: Int(w.id), context: nil, eventNumber: 1, clickCount: clicks, pressure: 1)!.cgEvent! }
-func cg(_ t: NSEvent.EventType, _ w: Win, _ at: CGPoint, _ clicks: Int) -> CGEvent { let e = CGEvent(mouseEventSource: src, mouseType: t == .leftMouseDown ? .leftMouseDown : .leftMouseUp, mouseCursorPosition: CGPoint(x: w.r.minX + at.x, y: w.r.minY + at.y), mouseButton: .left)!; e.setIntegerValueField(.mouseEventClickState, value: Int64(clicks)); return e }
+func cg(_ t: NSEvent.EventType, _ w: Win, _ at: CGPoint, _ clicks: Int) -> CGEvent { let e = CGEvent(mouseEventSource: src, mouseType: t == .leftMouseDown ? .leftMouseDown : t == .leftMouseUp ? .leftMouseUp : .mouseMoved, mouseCursorPosition: CGPoint(x: w.r.minX + at.x, y: w.r.minY + at.y), mouseButton: .left)!; e.setIntegerValueField(.mouseEventClickState, value: Int64(clicks)); return e }
 let f51 = CGEventField(rawValue: 51)!
 func under(_ e: CGEvent, _ w: Win) { e.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(w.id)); e.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(w.id)) }
-let ways: [(String, (NSEvent.EventType, Win, CGPoint) -> CGEvent)] = [
-  ("NSEvent as it is", { ns($0, $1, $2, 1) }),
-  ("NSEvent + window fields", { let e = ns($0, $1, $2, 1); under(e, $1); return e }),
-  ("CGEvent + field 51", { let e = cg($0, $1, $2, 1); e.setIntegerValueField(f51, value: Int64($1.id)); return e }),
-  ("CGEvent + window fields + field 51", { let e = cg($0, $1, $2, 1); under(e, $1); e.setIntegerValueField(f51, value: Int64($1.id)); return e }),
-  ("NSEvent + window fields + private window location", { let e = ns($0, $1, $2, 1); under(e, $1); setLoc?(e, $2); return e }),
+func stamp(_ e: CGEvent, _ w: Win) { under(e, w); e.setIntegerValueField(f51, value: Int64(w.id)); e.setIntegerValueField(.eventTargetUnixProcessID, value: Int64(w.pid)); e.setIntegerValueField(.mouseEventNumber, value: -32768) }
+typealias Way = (String, Bool, Bool, (NSEvent.EventType, Win, CGPoint) -> CGEvent)
+let ways: [Way] = [
+  ("NSEvent as it is", false, false, { ns($0, $1, $2, 1) }),
+  ("NSEvent, stamped", false, false, { let e = ns($0, $1, $2, 1); stamp(e, $1); return e }),
+  ("CGEvent + field 51", false, false, { let e = cg($0, $1, $2, 1); under(e, $1); e.setIntegerValueField(f51, value: Int64($1.id)); return e }),
+  ("CGEvent, stamped, decoy", true, false, { let e = cg($0, $1, $2, 1); stamp(e, $1); return e }),
+  ("NSEvent, stamped, decoy", true, false, { let e = ns($0, $1, $2, 1); stamp(e, $1); return e }),
+  ("NSEvent, stamped, decoy, private window location", true, false, { let e = ns($0, $1, $2, 1); stamp(e, $1); setLoc?(e, $2); return e }),
+  ("NSEvent, stamped, decoy, private window location, private post", true, true, { let e = ns($0, $1, $2, 1); stamp(e, $1); setLoc?(e, $2); return e }),
 ]
-func clickWay(_ w: Win, _ at: CGPoint, _ make: (NSEvent.EventType, Win, CGPoint) -> CGEvent) { make(.leftMouseDown, w, at).postToPid(w.pid); usleep(40_000); make(.leftMouseUp, w, at).postToPid(w.pid) }
+func clickWay(_ w: Win, _ at: CGPoint, _ way: Way) { let go = { (e: CGEvent) in if way.2 { slPost?(w.pid, e) } else { e.postToPid(w.pid) } }
+  if way.1 { go(way.3(.mouseMoved, w, at)); usleep(10_000); go(way.3(.leftMouseDown, w, CGPoint(x: -1, y: -1))); go(way.3(.leftMouseUp, w, CGPoint(x: -1, y: -1))); usleep(30_000) }
+  go(way.3(.leftMouseDown, w, at)); usleep(40_000); go(way.3(.leftMouseUp, w, at)) }
 func typeEach(_ w: Win, _ s: String) { for c in s { type(w, String(c)); usleep(10_000) } }
 func scrollWay(_ w: Win, _ at: CGPoint, loc: Bool, f: Bool) { let e = CGEvent(scrollWheelEvent2Source: src, units: .line, wheelCount: 1, wheel1: -5, wheel2: 0, wheel3: 0)!; e.location = CGPoint(x: w.r.minX + at.x, y: w.r.minY + at.y); under(e, w); if f { e.setIntegerValueField(f51, value: Int64(w.id)) }; if loc { setLoc?(e, at) }; e.postToPid(w.pid) }
 func hitPress(_ w: Win, _ at: CGPoint) { let app = AXUIElementCreateApplication(w.pid); AXUIElementSetMessagingTimeout(app, 2); var hit: AXUIElement?; let r = AXUIElementCopyElementAtPosition(app, Float(w.r.minX + at.x), Float(w.r.minY + at.y), &hit)
@@ -100,13 +106,13 @@ for (name, at, input) in [("target", CGPoint(x: 80, y: 63), CGPoint(x: 100, y: 3
   let w = find(name); print("\n=== \(name): \(w)")
   if !dumped { dumped = true; let e = ns(.leftMouseDown, w, at, 1); under(e, w); print("      fields " + (0..<200).compactMap { i in CGEventField(rawValue: i).flatMap { f in let v = e.getIntegerValueField(f); return v == 0 ? nil : "\(i)=\(v)" } }.joined(separator: " ") + " location \(e.location)") }
   step("nothing") {}
-  for (n, make) in ways { step("click, \(n)") { clickWay(w, at, make) } }
+  for way in ways { step("click, \(way.0)") { clickWay(w, at, way) } }
   step("hit test, then press") { hitPress(w, at) }
   step("scroll, field 51") { scrollWay(w, CGPoint(x: 150, y: w.r.height - 120), loc: false, f: true) }
   step("scroll, field 51 and private window location") { scrollWay(w, CGPoint(x: 150, y: w.r.height - 120), loc: true, f: true) }
-  step("click the text field, CGEvent + field 51") { clickWay(w, input, ways[3].1) }
+  step("click the text field, CGEvent + field 51") { clickWay(w, input, ways[2]) }
   step("type") { typeEach(w, "abc") }
-  step("click the text field, NSEvent") { clickWay(w, input, ways[1].1) }
+  step("click the text field, NSEvent") { clickWay(w, input, ways[4]) }
   step("type") { typeEach(w, "def") }
   step("page down key") { key(w, 121) }
   if name == "Chrome" || name == "Safari" {
