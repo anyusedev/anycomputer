@@ -474,9 +474,11 @@ fn pauses_when_a_person_moves_the_pointer(probe: &Probe) {
     let with_variable =
         |value| Agent::new(probe, Client::stdio_with(&[], &[("ANYCOMPUTER_NO_TAKEOVER_DETECTION", value)]));
 
+    // One server at a time: on macOS, the first screenshot of another one takes 30 seconds.
     let mut agent = with_variable("false");
     take_over(&mut agent);
     agent.client.call_err("computer_left_click", json!({}));
+    drop(agent);
 
     let mut agent = Agent::stdio(probe, &[]);
     take_over(&mut agent);
@@ -486,9 +488,13 @@ fn pauses_when_a_person_moves_the_pointer(probe: &Probe) {
     agent.client.call_err("computer_screenshot", json!({}));
     expect(probe, buttons, vec![]);
     expect(probe, keys, vec![]);
+    drop(agent);
 
     // Unless that is turned off.
-    for mut agent in [Agent::stdio(probe, &["--no-takeover-detection"]), with_variable("true")] {
+    let by_argument = || Agent::stdio(probe, &["--no-takeover-detection"]);
+    let by_variable = || with_variable("true");
+    for start in [&by_argument as &dyn Fn() -> _, &by_variable] {
+        let mut agent = start();
         take_over(&mut agent);
         agent.call("computer_left_click", json!({}));
         expect(probe, buttons, vec![Some((Button::Left, 1, NONE)), None]);
