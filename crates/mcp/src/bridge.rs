@@ -265,6 +265,7 @@ mod tests {
         fn new(name: &str) -> Self {
             // When built together with `anycomputer update`, the HTTP client has
             // TLS, and wants this even where it doesn't use it.
+            #[allow(deprecated)]
             let _ = rustls::crypto::ring::default_provider().install_default();
             let token_file = std::env::temp_dir().join(format!("anycomputer-bridge-{name}-{}", std::process::id()));
             std::fs::write(&token_file, format!("{TOKEN}\n")).unwrap();
