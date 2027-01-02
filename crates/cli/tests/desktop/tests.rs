@@ -91,8 +91,8 @@ impl<'a> Agent<'a> {
 }
 
 fn decode(result: &ToolResult) -> RgbaImage {
-    let png = base64::engine::general_purpose::STANDARD.decode(result.image()).unwrap();
-    image::load_from_memory(&png).unwrap().into_rgba8()
+    let data = base64::engine::general_purpose::STANDARD.decode(result.image()).unwrap();
+    image::load_from_memory(&data).unwrap().into_rgba8()
 }
 
 /// Whether two colors are the same, give or take the display's color profile.

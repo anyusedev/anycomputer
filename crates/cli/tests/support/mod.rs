@@ -198,11 +198,15 @@ impl ToolResult {
         self.content().filter_map(|c| c["text"].as_str()).collect()
     }
 
-    /// The base64 PNG in the result.
+    /// The image in the result, in base64.
     pub fn image(&self) -> &str {
         let image = self.content().find(|c| c["type"] == "image").expect("an image in the result");
-        assert_eq!(image["mimeType"], "image/png");
-        image["data"].as_str().unwrap()
+        let data = image["data"].as_str().unwrap();
+        let mime_type = if data.starts_with("iVBORw0KGgo") { "image/png" } else { "image/jpeg" };
+        assert_eq!(image["mimeType"], mime_type);
+        // Claude Desktop refuses more.
+        assert!(data.len() < 1_000_000, "the image is too large: {}", data.len());
+        data
     }
 }
 

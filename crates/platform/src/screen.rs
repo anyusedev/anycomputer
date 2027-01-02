@@ -18,9 +18,10 @@ use std::io::Cursor;
 use std::sync::Mutex;
 
 use anycomputer_protocol::v1::Image;
+use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
 use image::imageops::{self, FilterType};
-use image::{ImageEncoder, RgbaImage};
+use image::{ExtendedColorType, ImageEncoder, ImageResult, RgbaImage};
 use xcap::Monitor;
 
 use crate::Error;
@@ -210,12 +211,39 @@ impl Screen {
     }
 }
 
+/// Largest encoded image. Claude Desktop refuses tool results over 1 MB, and the
+/// base64 of this many bytes is 0.93 MB.
+const MAX_IMAGE_BYTES: usize = 700_000;
+
+/// Encode an image in at most `MAX_IMAGE_BYTES`: as a PNG, which keeps text sharp,
+/// or if that is too large, as with a photo on the screen, as the best JPEG that fits.
 fn encode(img: &RgbaImage) -> Result<Image, Error> {
-    let mut png = Vec::with_capacity((img.width() * img.height()) as usize);
-    PngEncoder::new_with_quality(Cursor::new(&mut png), CompressionType::Fast, PngFilter::Adaptive)
-        .write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgba8)
-        .map_err(|e| Error::Capture(format!("png encode: {e}")))?;
-    Ok(Image { data: png, mime_type: "image/png".into(), width: img.width(), height: img.height() })
+    let (width, height) = img.dimensions();
+    // Screens aren't transparent, and JPEG can't be.
+    let rgb: Vec<u8> = img.pixels().flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let write = |encoder: &dyn Fn(&mut Vec<u8>) -> ImageResult<()>| {
+        let mut data = Vec::with_capacity(MAX_IMAGE_BYTES);
+        encoder(&mut data).map(|()| data).map_err(|e| Error::Capture(format!("can't encode the image: {e}")))
+    };
+    let mut data = write(&|out| {
+        PngEncoder::new_with_quality(Cursor::new(out), CompressionType::Fast, PngFilter::Adaptive).write_image(
+            &rgb,
+            width,
+            height,
+            ExtendedColorType::Rgb8,
+        )
+    })?;
+    let mut mime_type = "image/png";
+    for quality in [90, 75, 50, 25, 10] {
+        if data.len() <= MAX_IMAGE_BYTES {
+            break;
+        }
+        mime_type = "image/jpeg";
+        data = write(&|out| {
+            JpegEncoder::new_with_quality(out, quality).write_image(&rgb, width, height, ExtendedColorType::Rgb8)
+        })?;
+    }
+    Ok(Image { data, mime_type: mime_type.into(), width, height })
 }
 
 #[cfg(test)]
@@ -273,5 +301,48 @@ mod tests {
         assert_eq!((x, y), (181, 181));
         assert!((181..=183).contains(&w) && (90..=92).contains(&h), "{w}x{h}");
         assert!(m.to_physical_rect([10, 10, 5, 20]).is_err());
+    }
+
+    /// Encodes the image, and decodes it as the type that it is said to be.
+    fn round_trip(img: &RgbaImage) -> (Image, RgbaImage) {
+        let encoded = encode(img).unwrap();
+        assert!(encoded.data.len() <= MAX_IMAGE_BYTES, "{} bytes", encoded.data.len());
+        assert_eq!((encoded.width, encoded.height), img.dimensions());
+        let format = image::ImageFormat::from_mime_type(&encoded.mime_type).unwrap();
+        let decoded = image::load_from_memory_with_format(&encoded.data, format).unwrap().into_rgba8();
+        assert_eq!(decoded.dimensions(), img.dimensions());
+        (encoded, decoded)
+    }
+
+    /// An image with up to `noise` added to each color of a gradient.
+    fn noisy(noise: u32) -> RgbaImage {
+        let mut random = 1u32;
+        RgbaImage::from_fn(960, 540, |x, y| {
+            let mut color = |base: u32| {
+                random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (base + (random >> 16) % (noise + 1)).min(255) as u8
+            };
+            image::Rgba([color(x / 8), color(y / 4), color(60), 255])
+        })
+    }
+
+    #[test]
+    fn plain_screens_stay_exact() {
+        let img = RgbaImage::from_fn(1920, 1080, |x, y| image::Rgba([(x / 64) as u8, (y / 8 % 2) as u8 * 255, 7, 255]));
+        let (encoded, decoded) = round_trip(&img);
+        assert_eq!(encoded.mime_type, "image/png");
+        assert!(decoded == img);
+    }
+
+    #[test]
+    fn busy_screens_become_jpegs_that_fit() {
+        let img = noisy(24);
+        let (encoded, decoded) = round_trip(&img);
+        assert_eq!(encoded.mime_type, "image/jpeg");
+        let off = img.as_raw().iter().zip(decoded.as_raw()).map(|(a, b)| u64::from(a.abs_diff(*b))).sum::<u64>();
+        let average = off as f64 / img.as_raw().len() as f64;
+        assert!(average < 6.0, "off by {average} on average");
+        // Nothing but noise is as bad as it gets.
+        assert_eq!(round_trip(&noisy(255)).0.mime_type, "image/jpeg");
     }
 }
