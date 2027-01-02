@@ -155,6 +155,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "windows 0.62.2",
+ "windows-registry",
  "x11rb",
  "xkeysym",
 ]

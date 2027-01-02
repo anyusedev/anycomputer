@@ -5,13 +5,13 @@
 To connect an agent, pick one:
 
 - **Desktop app**: serves MCP over HTTP at `http://127.0.0.1:8765/mcp` and needs the token shown in its window, sent as `Authorization: Bearer <token>`. Only the app has the on-screen indicator, the pause button and hotkey, and the activity log.
-- **Claude Desktop**: install `anycomputer.mcpb` from the [latest release](https://github.com/anyusedev/anycomputer/releases/latest), for macOS and Windows. It contains the headless server.
+- **Claude Desktop**: install `anycomputer.mcpb` from the [latest release](https://github.com/anyusedev/anycomputer/releases/latest), for macOS and Windows. It needs the desktop app, which it connects Claude to.
 - **Headless server**: the MCP client starts `anycomputer stdio` itself, or connects to `anycomputer http`, which prints a token.
 
 When using the tools:
 
 - Take a `computer_screenshot` first. All coordinates are pixels in the latest screenshot.
-- Control pauses when the person moves the pointer or pauses it. Every action is then refused, so stop and ask them instead of retrying. They resume in the app; the headless server has no resume, so it has to be restarted. In the Claude Desktop extension, moving the pointer doesn't pause control by default.
+- Control pauses when the person moves the pointer or pauses it. Every action is then refused, so stop and ask them instead of retrying. They resume in the app; the headless server has no resume, so it has to be restarted. People who move the pointer to approve actions can turn that off in the app's window.
 - The server listens on loopback only. Never bind it to a public interface.
 
 ## Docs

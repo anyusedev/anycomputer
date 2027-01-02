@@ -32,6 +32,7 @@ tracing-subscriber.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 self-replace = "1.5"
+windows-registry = "0.6"
 
 [target.'cfg(unix)'.dependencies]
 flate2 = "1"

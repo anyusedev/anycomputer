@@ -470,14 +470,6 @@ fn pauses_when_a_person_moves_the_pointer(probe: &Probe) {
         wait_for(ARRIVAL, || (probe.pointer() == moved_to).then_some(())).expect("the pointer to move");
     };
 
-    // The extension for Claude Desktop sets this variable, to either value.
-    let with_variable =
-        |value| Agent::new(probe, Client::stdio_with(&[], &[("ANYCOMPUTER_NO_TAKEOVER_DETECTION", value)]));
-
-    let mut agent = with_variable("false");
-    take_over(&mut agent);
-    agent.client.call_err("computer_left_click", json!({}));
-
     let mut agent = Agent::stdio(probe, &[]);
     take_over(&mut agent);
     agent.client.call_err("computer_left_click", json!({}));
@@ -488,11 +480,10 @@ fn pauses_when_a_person_moves_the_pointer(probe: &Probe) {
     expect(probe, keys, vec![]);
 
     // Unless that is turned off.
-    for mut agent in [Agent::stdio(probe, &["--no-takeover-detection"]), with_variable("true")] {
-        take_over(&mut agent);
-        agent.call("computer_left_click", json!({}));
-        expect(probe, buttons, vec![Some((Button::Left, 1, NONE)), None]);
-    }
+    let mut agent = Agent::stdio(probe, &["--no-takeover-detection"]);
+    take_over(&mut agent);
+    agent.call("computer_left_click", json!({}));
+    expect(probe, buttons, vec![Some((Button::Left, 1, NONE)), None]);
 }
 
 fn stopping_the_server_stops_the_agent(probe: &Probe) {
@@ -645,16 +636,22 @@ fn app_drives_the_desktop(probe: &Probe) {
         PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("app-data")
     };
     // This test ends with control paused, which the app remembers. Start
-    // without that, and put back what was there.
+    // without that, and put back what was there. Moving the mouse doesn't
+    // pause it, as someone may have set in the window.
     let settings = data.join("dev.anyuse.anycomputer/settings.json");
     let settings_before = std::fs::read(&settings).ok();
-    let _ = std::fs::remove_file(&settings);
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, r#"{"pause_on_mouse_move": false}"#).unwrap();
     let server = Command::new(app).env("XDG_DATA_HOME", &data).stdin(Stdio::null()).spawn().unwrap();
     wait_for(Duration::from_secs(30), || post(PORT, None, None, "{}").ok()).expect("the app to start its server");
     let token = std::fs::read_to_string(data.join("dev.anyuse.anycomputer/token")).unwrap();
 
     let mut agent = Agent::new(probe, Client::http(PORT, token.trim(), server));
     click_and_type(&mut agent);
+    let moved_to = (probe.origin.0 + 150, probe.origin.1 + 90);
+    probe.move_pointer(moved_to);
+    wait_for(ARRIVAL, || (probe.pointer() == moved_to).then_some(())).expect("the pointer to move");
+    agent.call("computer_left_click", json!({}));
 
     // It keeps agents off its own window, wherever that opened. Scrolling is
     // harmless everywhere else.

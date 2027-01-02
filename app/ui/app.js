@@ -67,6 +67,7 @@ function renderUpdate() {
 function render() {
   renderStatus();
   renderUpdate();
+  $("pause-on-move").checked = state.pause_on_mouse_move;
   $("url").textContent = state.url;
   $("token").textContent = tokenShown ? state.token : "••••••••••••••••";
   $("reveal").textContent = tokenShown ? "Hide" : "Show";
@@ -141,6 +142,10 @@ async function copy(text, button) {
 
 $("toggle").addEventListener("click", async () => {
   await invoke("set_paused", { paused: !state.paused });
+});
+$("pause-on-move").addEventListener("change", async (e) => {
+  await invoke("set_pause_on_mouse_move", { on: e.target.checked });
+  await refresh();
 });
 $("reveal").addEventListener("click", () => {
   tokenShown = !tokenShown;

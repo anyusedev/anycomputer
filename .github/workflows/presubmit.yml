@@ -263,9 +263,28 @@ jobs:
         with:
           name: anycomputer-mcpb
           path: dist
-      - run: |
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ runner.os == 'macOS' && 'anycomputer-macos' || 'anycomputer-windows' }}
+          path: app-dist
+      - name: Without the app
+        run: |
           npm install --no-audit --no-fund --prefix mcpb-tools @anthropic-ai/mcpb@2.1.2
-          node scripts/test-mcpb.mjs mcpb-tools dist/anycomputer.mcpb
+          node scripts/test-mcpb.mjs mcpb-tools dist/anycomputer.mcpb without-app
+      # Only what this shell starts has the runner's permission to record the
+      # screen, so the app can't be left for the extension to open.
+      - name: With the app
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            tar -xzf app-dist/anycomputer-macos-app.tar.gz -C /Applications
+            app=/Applications/anycomputer.app/Contents/MacOS/anycomputer-app
+          else
+            MSYS2_ARG_CONV_EXCL='*' app-dist/*-setup.exe /S
+            app="$LOCALAPPDATA/anycomputer/anycomputer-app.exe"
+          fi
+          "$app" &
+          sleep 10
+          node scripts/test-mcpb.mjs mcpb-tools dist/anycomputer.mcpb with-app
 
   # An old version of the app and the CLI updates itself to a new one.
   update:

@@ -2,7 +2,9 @@
 //! launch servers as subprocesses (Claude Code, Codex, Claude Desktop), or
 //! `anycomputer http` for clients that connect over Streamable HTTP.
 //! `anycomputer update` replaces the executable with the latest release.
+//! `anycomputer extension` is for the extension for Claude Desktop.
 
+mod extension;
 mod update;
 
 use std::net::{Ipv4Addr, SocketAddr};
@@ -33,7 +35,7 @@ struct Cli {
     #[arg(long, global = true, default_value_t = 1080)]
     max_height: u32,
     /// Don't pause when the pointer is moved by someone else between actions.
-    #[arg(long, global = true, env = "ANYCOMPUTER_NO_TAKEOVER_DETECTION")]
+    #[arg(long, global = true)]
     no_takeover_detection: bool,
 }
 
@@ -51,6 +53,9 @@ enum Command {
     },
     /// Update this executable to the latest release.
     Update,
+    /// Run the installed app's executable over stdin/stdout, for Claude Desktop's extension.
+    #[command(hide = true)]
+    Extension,
 }
 
 enum Transport {
@@ -112,6 +117,10 @@ async fn stop_signal() {
 async fn serve(cli: Cli) -> anyhow::Result<()> {
     let transport = match cli.command.unwrap_or(Command::Stdio) {
         Command::Update => return update::run().await,
+        Command::Extension => {
+            extension::hand_over();
+            Transport::Stdio
+        }
         Command::Stdio => Transport::Stdio,
         Command::Http { port, token } => Transport::Http { port, token },
     };

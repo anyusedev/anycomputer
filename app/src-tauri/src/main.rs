@@ -78,6 +78,7 @@ struct TrayItems {
 #[derive(Serialize)]
 struct Snapshot {
     paused: bool,
+    pause_on_mouse_move: bool,
     url: String,
     token: String,
     hotkey: &'static str,
@@ -94,6 +95,7 @@ struct Snapshot {
 fn get_state(app: AppHandle, state: State<'_, AppState>) -> Snapshot {
     Snapshot {
         paused: state.controller.is_paused(),
+        pause_on_mouse_move: state.settings.get().pause_on_mouse_move,
         url: format!("http://127.0.0.1:{PORT}/mcp"),
         token: state.token.clone(),
         hotkey: PAUSE_HOTKEY,
@@ -113,6 +115,15 @@ fn set_paused(paused: bool, state: State<'_, AppState>) {
         state.controller.pause(PauseReason::User);
     } else {
         state.controller.resume();
+    }
+}
+
+/// Only in the window, which agents can't click, and not in the tray menu.
+#[tauri::command]
+fn set_pause_on_mouse_move(on: bool, state: State<'_, AppState>) {
+    state.controller.set_takeover_detection(on);
+    if let Err(e) = state.settings.update(|s| s.pause_on_mouse_move = on) {
+        tracing::error!("can't save the setting: {e}");
     }
 }
 
@@ -296,12 +307,18 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![get_state, set_paused, request_screen_recording])
+        .invoke_handler(tauri::generate_handler![
+            get_state,
+            set_paused,
+            set_pause_on_mouse_move,
+            request_screen_recording
+        ])
         .setup(move |app| {
             let handle = app.handle().clone();
             let data_dir = app.path().app_data_dir()?;
             let token = load_or_create_token(&data_dir)?;
             let settings = Arc::new(SettingsFile::load(&data_dir));
+            controller.set_takeover_detection(settings.get().pause_on_mouse_move);
             if settings.get().paused {
                 controller.pause(PauseReason::User);
             }

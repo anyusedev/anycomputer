@@ -36,15 +36,9 @@ enum Transport {
 impl Client {
     /// Start the `anycomputer` binary and talk to it over stdio.
     pub fn stdio(args: &[&str]) -> Self {
-        Self::stdio_with(args, &[])
-    }
-
-    /// The same, with environment variables.
-    pub fn stdio_with(args: &[&str], env: &[(&str, &str)]) -> Self {
         let mut server = Command::new(env!("CARGO_BIN_EXE_anycomputer"))
             .arg("stdio")
             .args(args)
-            .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

@@ -41,7 +41,7 @@ pub enum PauseReason {
 
 pub struct Controller {
     paused: AtomicBool,
-    takeover_detection: bool,
+    takeover_detection: AtomicBool,
     /// Where we last put the pointer, in global logical coordinates.
     expected_pointer: Mutex<Option<(i32, i32)>>,
     next_id: AtomicU64,
@@ -74,7 +74,7 @@ impl Controller {
         let (events, _) = broadcast::channel(256);
         Self {
             paused: AtomicBool::new(false),
-            takeover_detection,
+            takeover_detection: AtomicBool::new(takeover_detection),
             expected_pointer: Mutex::new(None),
             next_id: AtomicU64::new(1),
             events,
@@ -115,6 +115,11 @@ impl Controller {
         Ok(Running(&self.activity))
     }
 
+    /// Whether to pause when a person moves the pointer between actions.
+    pub fn set_takeover_detection(&self, on: bool) {
+        self.takeover_detection.store(on, Ordering::SeqCst);
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         self.events.subscribe()
     }
@@ -145,7 +150,7 @@ impl Controller {
         if self.is_paused() {
             return Err(Error::Paused);
         }
-        if self.takeover_detection {
+        if self.takeover_detection.load(Ordering::SeqCst) {
             let expected = *self.expected_pointer.lock().unwrap();
             if let (Some((ex, ey)), Some((px, py))) = (expected, pointer)
                 && ((ex - px).abs() > TAKEOVER_TOLERANCE || (ey - py).abs() > TAKEOVER_TOLERANCE)
@@ -225,5 +230,7 @@ mod tests {
         let c = Controller::new(false);
         c.pointer_moved((0, 0));
         c.admit(Some((500, 500))).unwrap();
+        c.set_takeover_detection(true);
+        assert!(matches!(c.admit(Some((500, 500))), Err(Error::Takeover)));
     }
 }

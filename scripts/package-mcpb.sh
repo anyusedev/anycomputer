@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Put the CLI for macOS and Windows into one extension for Claude Desktop, a
-# .mcpb file: a zip with mcpb/manifest.json in it.
+# .mcpb file: a zip with mcpb/manifest.json in it. There, the CLI only starts
+# the one in the installed app.
 #
 #   scripts/package-mcpb.sh <CLI for macOS> <CLI for Windows> <file to write>
 #
