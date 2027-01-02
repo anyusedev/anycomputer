@@ -40,14 +40,17 @@ impl<'a> Keys<'a> {
     /// A build with anything else than two keys fails, rather than one that
     /// can't update itself.
     const fn parse(keys: &'a str) -> Self {
+        let bytes = keys.as_bytes();
+        let (first, second) = (0, KEY_LENGTH + 1);
         assert!(
-            keys.len() == 2 * KEY_LENGTH + 1,
-            "ANYCOMPUTER_PUBLIC_KEYS has to be two keys with a space between them"
+            bytes.len() == 2 * KEY_LENGTH + 1
+                && bytes[KEY_LENGTH] == b' '
+                // How keys of each kind start.
+                && (bytes[first] == b'R' && bytes[first + 1] == b'W')
+                && (bytes[second] == b'U' && bytes[second + 1] == b'0'),
+            "ANYCOMPUTER_PUBLIC_KEYS has to be an Ed25519 key, a space and an SLH-DSA key"
         );
-        let (ed25519, rest) = keys.split_at(KEY_LENGTH);
-        let (space, post_quantum) = rest.split_at(1);
-        assert!(space.as_bytes()[0] == b' ', "ANYCOMPUTER_PUBLIC_KEYS has to be two keys with a space between them");
-        Self { ed25519, post_quantum }
+        Self { ed25519: keys.split_at(KEY_LENGTH).0, post_quantum: keys.split_at(second).1 }
     }
 
     /// The first key the way that Tauri's updater wants it.
@@ -198,6 +201,19 @@ mod tests {
     #[test]
     fn each_pair_of_keys_has_its_own_file() {
         assert_eq!(TEST_KEYS.latest_name().unwrap(), "latest-ee3e46ef12ab0965-53c2665dcac63cbe.json");
+    }
+
+    #[test]
+    fn a_build_needs_one_key_of_each_kind() {
+        let works = |keys: String| std::panic::catch_unwind(|| _ = Keys::parse(&keys)).is_ok();
+        assert!(works(format!("{ED25519_KEY} {POST_QUANTUM_KEY}")));
+        for (first, second) in
+            [(POST_QUANTUM_KEY, ED25519_KEY), (ED25519_KEY, ED25519_KEY), (POST_QUANTUM_KEY, POST_QUANTUM_KEY)]
+        {
+            assert!(!works(format!("{first} {second}")));
+        }
+        assert!(!works(ED25519_KEY.into()));
+        assert!(!works(String::new()));
     }
 
     /// Or a build with the same key twice would only check one algorithm.

@@ -27,6 +27,8 @@ package() { # <file> <platform>...; skipped if there is no such file
 }
 
 platforms=$(
+  # Or a package that can't be signed would only be left out.
+  set -e
   package anycomputer-macos.app.tar.gz darwin-aarch64 darwin-x86_64
   package anycomputer-linux-x86_64.AppImage linux-x86_64-appimage
   package anycomputer-linux-x86_64.deb linux-x86_64-deb
@@ -35,6 +37,7 @@ platforms=$(
   package anycomputer-cli-linux-x86_64.tar.gz cli-linux-x86_64
   package anycomputer-cli-windows-x86_64.exe cli-windows-x86_64
 )
+[ -n "$platforms" ] || { echo "There are no packages in $folder." >&2; exit 1; }
 signature() { sed -n 2p "$1" | tr -d '\r'; }
 for file in "$folder"/*.minisig; do break; done
 latest=$folder/$(latest_name "$(signature "$file")" "$(signature "${file}2")")

@@ -6,6 +6,8 @@
 #   scripts/update-keys.sh new      make new keys, and save them in Passwords
 #   scripts/update-keys.sh check    whether the line copied from Passwords has the right keys
 #   scripts/update-keys.sh upload   the same, and give it to GitHub
+#   scripts/update-keys.sh switch <version>
+#                                   to the next keys, after the release that gave them to copies
 #
 # The keys are one line in the password field of an entry. Scripts can't read what
 # Passwords syncs, so it goes through the clipboard. It is never printed.
@@ -23,7 +25,7 @@ copy() { # puts its input on the clipboard, but not on other devices or in clipb
     const data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
     const text = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding);
     const board = $.NSPasteboard.generalPasteboard;
-    board.prepareForNewContentsWithOptions($.NSPasteboardContentsCurrentHostOnly);
+    board.prepareForNewContentsWithOptions(1 /* NSPasteboardContentsCurrentHostOnly */);
     board.setStringForType(text, "public.utf8-plain-text");
     board.setStringForType("", "org.nspasteboard.ConcealedType");' >/dev/null
 }
@@ -35,45 +37,81 @@ ask() { # <text>: wait for the person
     -e 'display dialog message with title "anycomputer update keys" buttons {"Cancel", "Done"} default button "Done"' \
     -e 'end run' "$1" >/dev/null || fail "Cancelled."
 }
-check() { # <file with public keys>: signs something with the line on the clipboard, and leaves the line in $secret
-  secret=$(pbpaste | tr -d '[:space:]')
-  [[ $secret != *$secret_prefix* ]] || clear_clipboard_at_exit
-  unpack_secret "$secret" "$work" 2>/dev/null || fail "Copy the password of the entry in Passwords, and try again."
-  echo test > "$work/test"
-  sign "$work" "$work/test" 0.0.0 2>/dev/null || fail "The line on the clipboard is damaged."
-  verify "$(read_public_keys "$1")" "$work/test" 0.0.0 "$work/test.minisig" "$work/test.minisig2" \
-    || fail "These aren't the keys in $1."
+check() { # <files with public keys>...; sets $secret to the line on the clipboard, and $found to the file it fits
+  local text
+  why="The clipboard doesn't have the whole line."
+  text=$(pbpaste)
+  # Also if it is only a part of the line, which still has secrets.
+  if [[ ${#text} -ge 50 && $text != *[[:space:]]* ]]; then clear_clipboard_at_exit; fi
+  secret=$text
+  unpack_secret "$secret" "$work" 2>/dev/null || return 1
+  for found in "$@"; do
+    [ -f "$found" ] || continue
+    cp "$found" "$work/public-keys"
+    sign "$work" "$work/public-keys" 0.0.0 2>/dev/null || break
+    why="These aren't the keys in $*."
+    if verify "$(read_public_keys "$found")" "$work/public-keys" 0.0.0 "$work"/public-keys.minisig{,2} 2>/dev/null; then
+      rm "$work"/*.key
+      return 0
+    fi
+  done
+  rm "$work"/*.key
+  return 1
 }
+current=scripts/update-keys.pub
+next=scripts/next-update-keys.pub
 
 case ${1:-} in
   new)
-    public=scripts/update-keys.pub
+    public=$current
     # Installed copies trust those, so the next release still needs them.
-    [ ! -f $public ] || public=scripts/next-update-keys.pub
+    [ ! -f $public ] || public=$next
     [ ! -f $public ] || fail "There already are new keys: $public"
     new_keys "$work"
     clear_clipboard_at_exit
     copy < "$work/secret.txt"
+    # Only what gets saved counts from here on.
+    rm "$work"/*.key "$work/secret.txt"
     open -a Passwords
+    label="anycomputer update keys $(date '+%Y-%m-%d %H:%M')"
     ask "In Passwords, add a new password:
 
-Website or label: anycomputer update keys $(date +%Y-%m-%d)
+Website or label: $label
 User name: release
 Password: paste it
 
 Save it, then click Done."
-    # What was saved counts, not what was pasted.
     clear_clipboard
-    ask "Now copy the password of that entry in Passwords, then click Done. This checks that it was saved completely."
-    check "$work/public.txt"
+    message="Now copy the password of that entry in Passwords, then click Done. This checks that it was saved completely."
+    while ask "$message"; ! check "$work/public.txt"; do
+      message="$why
+
+Copy the password of \"$label\" in Passwords again, then click Done. If it wasn't saved completely, click Cancel, delete the entry and start again."
+    done
     cp "$work/public.txt" $public
+    for signature in minisig minisig2; do cp "$work/public-keys.$signature" $public.$signature; done
     echo "Passwords has the new update keys, and they sign correctly. Their public halves are in $public" ;;
   check)
-    check scripts/update-keys.pub
-    echo "These are the right update keys, and they sign correctly." ;;
+    check $current $next || fail "$why"
+    echo "The line has the keys in $found, and they sign correctly." ;;
   upload)
-    check scripts/update-keys.pub
+    check $current || fail "$why"
     printf %s "$secret" | gh secret set UPDATE_KEYS --repo anyusedev/anycomputer --env release
     echo "GitHub has the update keys, and they sign correctly." ;;
-  *) fail "usage: scripts/update-keys.sh new | check | upload" ;;
+  switch)
+    version=${2:?"usage: scripts/update-keys.sh switch <version>"}
+    [ -f $next ] || fail "There are no next keys."
+    [ "$(gh release view "v$version" --repo anyusedev/anycomputer --json isDraft --jq .isDraft)" = false ] \
+      || fail "Publish version $version first."
+    gh release download "v$version" --repo anyusedev/anycomputer --dir "$work/release"
+    # Copies with the current keys have to accept it, and it has to give them the next ones.
+    scripts/verify-packages.sh "$version" "$work/release"
+    latest=$(latest_name $(read_public_keys $current))
+    cmp "$work/release/$latest" "$work/release/$(latest_name $(read_public_keys $next))" \
+      || fail "Version $version was built without the next keys."
+    mkdir -p scripts/key-changes
+    cp "$work/release/$latest" scripts/key-changes
+    for file in $next{,.minisig,.minisig2}; do mv $file ${file/next-/}; done
+    echo "Merge this, and run \`scripts/update-keys.sh upload\` with the line of the new keys, before the next release." ;;
+  *) fail "usage: scripts/update-keys.sh new | check | upload | switch <version>" ;;
 esac

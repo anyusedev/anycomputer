@@ -43,16 +43,16 @@ new_keys() { # <folder>: writes public.txt and secret.txt there
 }
 
 unpack_secret() { # <secret> <folder>: the keys that `sign` needs
-  local prefix ed25519 post_quantum rest
-  IFS=. read -r prefix ed25519 post_quantum rest <<< "$1"
-  if [ "$prefix" != $secret_prefix ] || [ -z "$post_quantum" ] || [ -n "$rest" ]; then
+  # Without <<<, which would put the line in a file with the bash of macOS.
+  if [[ $1 != $secret_prefix.?*.?* || $1 == *.*.*.* ]]; then
     echo "This isn't the line with the update keys." >&2
     return 1
   fi
+  local keys=${1#*.}
   (
     umask 077
-    printf 'untrusted comment: secret key\n%s\n' "$ed25519" > "$2/ed25519.key"
-    printf 'untrusted comment: secret key\n%s\n' "$post_quantum" > "$2/post-quantum.key"
+    printf 'untrusted comment: secret key\n%s\n' "${keys%.*}" > "$2/ed25519.key"
+    printf 'untrusted comment: secret key\n%s\n' "${keys#*.}" > "$2/post-quantum.key"
   )
 }
 
@@ -75,4 +75,13 @@ verify_one() { # <public key> <file> <version> <signature>
   local comment
   comment=$(minisign -V -Q -P "$1" -m "$2" -x "$4") || return 1
   [[ $comment == *$'\t'"file:$(basename "$2")"$'\t'"version:$3" ]] || { echo "$2 is signed for something else: $comment" >&2; return 1; }
+}
+
+# A mistake in the public keys would strand every copy that gets them, and a
+# release is signed with other keys when they change. So they come with
+# signatures of themselves, by the secret keys that were saved in Passwords.
+verify_public_keys() { # <file with public keys> <empty folder>
+  cp "$1" "$2/public-keys"
+  verify "$(read_public_keys "$1")" "$2/public-keys" 0.0.0 "$1.minisig" "$1.minisig2" \
+    || { echo "$1 isn't signed with its own keys." >&2; return 1; }
 }

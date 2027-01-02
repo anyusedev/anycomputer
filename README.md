@@ -387,15 +387,16 @@ run:
 Only needed if someone else may have them, or if an algorithm is broken. It takes
 two releases, as installed copies only trust the keys that they have:
 
-1. On a Mac, run `scripts/update-keys.sh new` and merge the
-   `scripts/next-update-keys.pub` that it makes. Then release a version. It is
-   still signed with the current keys, but has the next ones.
-2. Once that is published, download the `latest-*.json` of the current keys from
-   it: the one that was in the release before too. Add it to
-   `scripts/key-changes`, move `scripts/next-update-keys.pub` to
-   `scripts/update-keys.pub`, and merge both. Then run
-   `scripts/update-keys.sh upload` with the new entry. From then on, releases are
-   signed with the new keys.
+1. On a Mac, pause anycomputer and quit other agents, as they could read the
+   clipboard. Run `scripts/update-keys.sh new`, and merge the
+   `scripts/next-update-keys.pub*` that it makes. Then release a version. It is
+   still signed with the current keys, but has the next ones. Right before you
+   publish it, run `scripts/update-keys.sh check` with the new entry: copies that
+   install this version can only be updated with those keys.
+2. Before any other release, run `scripts/update-keys.sh switch <version>`. It
+   checks the published release, and makes the next keys the current ones. Merge
+   what it changes, and run `scripts/update-keys.sh upload` with the new entry.
+   From then on, releases are signed with the new keys.
 
 Keep the release of step 1 and its files on GitHub. Each pair of keys has its own
 `latest-*.json`, and the one of older keys keeps pointing to that release. So a
