@@ -73,6 +73,16 @@ pub fn open_permission_settings(permission: Permission) -> std::io::Result<()> {
     Current::open_permission_settings(permission)
 }
 
+/// Keeps the screen on while it exists, and so stops the system from locking by
+/// itself. The system also ends it when this process does, however that happens.
+pub struct ScreenOn(#[allow(dead_code)] Box<dyn Send + Sync>);
+
+/// Keep the screen on. Returns `None` if it can't, or on a system where we
+/// don't do that yet (Windows and Linux).
+pub fn keep_screen_on() -> Option<ScreenOn> {
+    Current::keep_screen_on().map(ScreenOn)
+}
+
 pub(crate) trait Os {
     /// How many characters to type before a pause, so that long texts don't
     /// overrun the event queue.
@@ -90,6 +100,11 @@ pub(crate) trait Os {
 
     fn open_permission_settings(_permission: Permission) -> std::io::Result<()> {
         Ok(())
+    }
+
+    /// Keep the screen on until the result is dropped.
+    fn keep_screen_on() -> Option<Box<dyn Send + Sync>> {
+        None
     }
 
     /// Fail if apps can't see or control the screen at the moment.

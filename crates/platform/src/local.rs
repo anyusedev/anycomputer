@@ -1,7 +1,7 @@
 //! The computer this process runs on.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anycomputer_protocol::v1::perform_request::Action;
 use anycomputer_protocol::v1::perform_response::Result as Outcome;

@@ -59,6 +59,10 @@ impl Os for MacOs {
         if status.success() { Ok(()) } else { Err(std::io::Error::other(status.to_string())) }
     }
 
+    fn keep_screen_on() -> Option<Box<dyn Send + Sync>> {
+        Some(Box::new(DisplayAssertion::new()?))
+    }
+
     /// Without Screen Recording, macOS still "captures", but only the
     /// wallpaper and an empty menu bar: refuse instead of misleading the model.
     fn check_capture() -> Result<(), Error> {
@@ -261,6 +265,49 @@ fn missing_permission(permission: &str, settings_pane: &str, then: &str) -> Stri
     )
 }
 
+// ---- keeping the screen on -------------------------------------------------
+
+#[link(name = "IOKit", kind = "framework")]
+unsafe extern "C" {
+    fn IOPMAssertionCreateWithName(kind: *const c_void, level: u32, name: *const c_void, id: *mut u32) -> i32;
+    fn IOPMAssertionRelease(id: u32) -> i32;
+}
+
+/// `kIOPMAssertionLevelOn`
+const ASSERTION_ON: u32 = 255;
+
+/// What `caffeinate -d` does. `pmset -g assertions` lists it.
+struct DisplayAssertion(u32);
+
+impl DisplayAssertion {
+    fn new() -> Option<Self> {
+        let kind = cf_string(c"PreventUserIdleDisplaySleep")?;
+        let name = cf_string(c"An agent is using this Mac")?;
+        let mut id = 0;
+        // SAFETY: both strings live until the call returns, and `id` is ours.
+        let status = unsafe { IOPMAssertionCreateWithName(kind.0, ASSERTION_ON, name.0, &mut id) };
+        if status != 0 {
+            tracing::warn!("can't keep the screen on: IOKit error {status:#x}");
+            return None;
+        }
+        Some(Self(id))
+    }
+}
+
+impl Drop for DisplayAssertion {
+    fn drop(&mut self) {
+        // SAFETY: the ID is from `new`, and released only here.
+        unsafe { IOPMAssertionRelease(self.0) };
+    }
+}
+
+fn cf_string(s: &CStr) -> Option<Owned> {
+    const UTF8: u32 = 0x0800_0100;
+    // SAFETY: `s` is NUL-terminated UTF-8, and a null allocator is the default one.
+    let string = unsafe { CFStringCreateWithCString(std::ptr::null(), s.as_ptr(), UTF8) };
+    (!string.is_null()).then(|| Owned(string))
+}
+
 // ---- keyboard layout -------------------------------------------------------
 //
 // enigo resolves `Key::Unicode` to a keycode with Text Input Source calls,
@@ -303,6 +350,7 @@ unsafe extern "C" {
 unsafe extern "C" {
     fn CFDataGetBytePtr(data: *const c_void) -> *const u8;
     fn CFRelease(cf: *const c_void);
+    fn CFStringCreateWithCString(allocator: *const c_void, string: *const c_char, encoding: u32) -> *mut c_void;
 }
 
 const K_UC_KEY_ACTION_DISPLAY: u16 = 3;
@@ -315,7 +363,7 @@ struct Owned(*mut c_void);
 
 impl Drop for Owned {
     fn drop(&mut self) {
-        // SAFETY: we own one reference, from a TIS "Copy" function.
+        // SAFETY: we own one reference, from a "Copy" or "Create" function.
         unsafe { CFRelease(self.0) }
     }
 }
@@ -402,6 +450,21 @@ mod tests {
     #[test]
     fn knows_partial_control_since_27_3() {
         assert_eq!(controls_all_apps().is_some(), os_version() >= (27, 3));
+    }
+
+    #[test]
+    fn keeps_the_screen_on_until_dropped() {
+        let listed = || {
+            let out = std::process::Command::new("pmset").args(["-g", "assertions"]).output().unwrap();
+            let pid = format!("pid {}(", std::process::id());
+            let out = String::from_utf8_lossy(&out.stdout).into_owned();
+            out.lines().any(|line| line.contains(&pid) && line.contains("PreventUserIdleDisplaySleep"))
+        };
+        assert!(!listed());
+        let on = MacOs::keep_screen_on().unwrap();
+        assert!(listed());
+        drop(on);
+        assert!(!listed());
     }
 
     #[test]

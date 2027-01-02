@@ -62,6 +62,8 @@ struct Control {
 /// What agents are doing, for a restart that must not interrupt them.
 struct Activity {
     running: u32,
+    /// Whether there was any action yet.
+    started: bool,
     /// When the last action ended, or the start if there was none.
     idle_since: Instant,
     /// Set while no new action may start: why, for the agent.
@@ -86,7 +88,7 @@ impl Controller {
             control: Mutex::new(Control { paused: None, takeover_detection, expected_pointer: None, resumed: None }),
             next_id: AtomicU64::new(1),
             events,
-            activity: Mutex::new(Activity { running: 0, idle_since: Instant::now(), held: None }),
+            activity: Mutex::new(Activity { running: 0, started: false, idle_since: Instant::now(), held: None }),
         }
     }
 
@@ -113,6 +115,12 @@ impl Controller {
         activity.running == 0 && activity.idle_since.elapsed() >= idle
     }
 
+    /// Whether an agent is in the middle of a job: it isn't paused, and did
+    /// something within the last `quiet`.
+    pub fn is_working(&self, quiet: Duration) -> bool {
+        !self.is_paused() && self.activity.lock().unwrap().started && !self.is_idle(quiet)
+    }
+
     /// Note that an action starts.
     pub(crate) fn begin(&self) -> Result<Running<'_>, Error> {
         let mut activity = self.activity.lock().unwrap();
@@ -120,6 +128,7 @@ impl Controller {
             return Err(Error::Refused(why.into()));
         }
         activity.running += 1;
+        activity.started = true;
         Ok(Running(&self.activity))
     }
 
@@ -271,6 +280,22 @@ mod tests {
         assert!(matches!(c.begin(), Err(Error::Refused(why)) if why == "updating"));
         c.release_hold();
         assert!(c.begin().is_ok());
+    }
+
+    #[test]
+    fn works_from_the_first_action_until_it_is_quiet_or_paused() {
+        const QUIET: Duration = Duration::from_secs(60);
+        let c = Controller::new(true);
+        assert!(!c.is_working(QUIET), "working before the first action");
+        let running = c.begin().unwrap();
+        assert!(c.is_working(Duration::ZERO), "not working during an action");
+        drop(running);
+        assert!(c.is_working(QUIET), "not working right after an action");
+        assert!(!c.is_working(Duration::ZERO), "working after the quiet time");
+        c.pause(PauseReason::User);
+        assert!(!c.is_working(QUIET), "working while paused");
+        c.resume();
+        assert!(c.is_working(QUIET), "not working after resuming");
     }
 
     #[test]

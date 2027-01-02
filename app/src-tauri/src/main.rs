@@ -35,7 +35,7 @@ use std::time::Duration;
 use anycomputer_mcp::ComputerUseServer;
 use anycomputer_mcp::http::{self, APP_PORT, APP_TOKEN_FILE};
 use anycomputer_platform::{
-    ActionGuard, Controller, DisplaySelector, Event, LocalComputer, PauseReason, ScreenshotBounds,
+    ActionGuard, Controller, DisplaySelector, Event, LocalComputer, PauseReason, ScreenOn, ScreenshotBounds,
 };
 use serde::Serialize;
 use tauri::image::Image;
@@ -60,6 +60,9 @@ const RECENT_EVENTS: usize = 200;
 /// How long agents must have done nothing before a change that only the person
 /// may make counts as theirs.
 const NOT_AN_AGENT: Duration = Duration::from_secs(1);
+/// Let the screen turn off again after agents have done nothing for this long.
+/// They may think, or work on something else, for minutes between two actions.
+const AWAKE_FOR: Duration = Duration::from_secs(5 * 60);
 /// Start without showing the window or taking the focus.
 const BACKGROUND: &str = "--background";
 
@@ -84,6 +87,24 @@ impl AppState {
         let paused = self.controller.is_paused();
         if let Err(e) = self.settings.update(|s| s.paused = paused) {
             tracing::error!("can't save whether agent control is paused: {e}");
+        }
+    }
+}
+
+/// Keeps the screen on while an agent works, so that the computer doesn't lock
+/// in the middle of a job.
+#[derive(Default)]
+struct Awake {
+    working: bool,
+    screen: Option<ScreenOn>,
+}
+
+impl Awake {
+    fn set(&mut self, working: bool) {
+        // Only when it changes, so that a failure isn't repeated every second.
+        if working != self.working {
+            self.working = working;
+            self.screen = if working { anycomputer_platform::keep_screen_on() } else { None };
         }
     }
 }
@@ -563,11 +584,14 @@ fn main() {
             let indicator = Arc::new(Indicator::new(&handle, controller.clone(), state.hotkey_error.is_none())?);
             app.manage(indicator.clone());
             let ticker = indicator.clone();
+            let working = controller.clone();
             tauri::async_runtime::spawn(async move {
+                let mut awake = Awake::default();
                 let mut every = tokio::time::interval(Duration::from_secs(1));
                 loop {
                     every.tick().await;
                     ticker.tick();
+                    awake.set(working.is_working(AWAKE_FOR));
                 }
             });
             let mut events = controller.subscribe();
