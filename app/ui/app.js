@@ -158,6 +158,9 @@ function render() {
   renderConnect();
   renderPermissions();
   $("pause-on-move").checked = state.pause_on_mouse_move;
+  // Missing on systems where the app can't do that yet.
+  $("login-setting").hidden = !state.open_at_login;
+  $("open-at-login").checked = state.open_at_login === "on";
   $("hotkey").textContent = hotkey();
   $("still-running").textContent = `Closing this window doesn't stop anycomputer. To stop it, choose Quit in the ${menu()}.`;
 }
@@ -274,16 +277,18 @@ async function attempt(errorId, command, args) {
   error.hidden = !error.textContent;
 }
 
-async function setPauseOnMove(on) {
-  await attempt("pause-on-move-error", "set_pause_on_mouse_move", { on });
+async function changeSetting(command, on) {
+  await attempt("settings-error", command, { on });
   await refresh();
 }
+const setPauseOnMove = (on) => changeSetting("set_pause_on_mouse_move", on);
 
 const onClick = (id, action) => $(id).addEventListener("click", action);
 onClick("toggle", () => invoke("set_paused", { paused: !state.paused }));
 onClick("resume", () => invoke("set_paused", { paused: false }));
 onClick("resume-and-ignore-mouse", () => setPauseOnMove(false));
 $("pause-on-move").addEventListener("change", (e) => setPauseOnMove(e.target.checked));
+$("open-at-login").addEventListener("change", (e) => changeSetting("set_open_at_login", e.target.checked));
 onClick("reveal", () => {
   tokenShown = !tokenShown;
   renderConnect();

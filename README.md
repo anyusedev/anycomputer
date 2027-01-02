@@ -7,9 +7,10 @@ use the mouse and keyboard. Targets **macOS**, **Windows** and **Linux (X11)**.
 Any MCP client can drive it: Claude Code, Claude Desktop, Codex, Cursor, or
 your own agent. They all go through the app:
 
-- **Over stdio**, they start the `anycomputer` binary, which passes their calls
-  on to the app. It starts the app if needed, and needs no token.
-- **Over HTTP**, they connect to the app themselves, with its token.
+- **Over HTTP**, they connect to the app themselves, with its token. Use this
+  wherever the client supports it.
+- **Over stdio**, for clients that need it, they start the `anycomputer` binary,
+  which passes their calls on to the app. It starts the app if needed.
 
 So its pause button, log and permissions cover every one of them. Where there is
 no app, such as on a server, the binary can also control the computer
@@ -81,16 +82,21 @@ downscaled screenshots → full resolution. Failures come back as tool errors
 ## Safety model
 
 - **You can see when an agent is in control**: a pink frame around the
-  screen and an "Agent in control · ⌘⇧Esc to pause" label at the top appear
+  screen and an "Agent in control. ⌘⇧Esc to pause." label at the top appear
   on the first agent action. They hide after 20 idle seconds or when control
-  is paused. Clicks pass through them, and they never take focus.
+  is paused. Clicks pass through them, and they never take focus. The icon in
+  the menu bar and the top of the app's window show the same, and whether agents
+  are paused or a permission is missing.
 - **Pause at any time**: tray menu, the window's Pause button, or the global
   hotkey **⌘⇧Esc** (macOS) / **Ctrl+Alt+Esc** (Windows) /
   **Ctrl+Shift+Esc** (Linux). The hotkey only pauses; resuming is a
   deliberate click.
 - **Human takeover**: if the pointer moves between agent actions (you
   grabbed the mouse), control pauses and the app's window opens, where you can
-  resume. You can turn this off there, but agents can't.
+  resume. You can turn this off there, but agents can't. In the first 3 seconds
+  after you resume, moving the mouse doesn't pause again.
+- **Agents wait while you type** (macOS): their next click or key press comes once
+  you haven't typed for 2 seconds. After 30 seconds, it is refused instead.
 - **Cancelling stops an action halfway**: when the MCP client cancels a call,
   it ends within about a second, and held keys and buttons are let go.
 - **Agents can't operate the app itself**: clicks, drags and scrolls on its
@@ -99,9 +105,10 @@ downscaled screenshots → full resolution. Failures come back as tool errors
   (including screenshots) is refused.
 - **Loopback + token**: HTTP listens on `127.0.0.1` only, requires
   `Authorization: Bearer <token>`, and validates the `Host` header (against
-  DNS rebinding). Programs that connect over HTTP send the token to whatever
-  listens on that port, so keep the app running if others use this computer too.
-  The `anycomputer` binary checks first that it is the app. The app stores its
+  DNS rebinding). While the app isn't running, another user's program could
+  listen on that port, and a client with the token in its settings would send it
+  there. Claude Code and Codex can get it from `anycomputer auth-headers` instead,
+  which checks first that it is the app, as the binary does over stdio. The app stores its
   token in its data directory, readable only by you (mode 0600; on Windows, your
   user profile's permissions).
 - **Pausing survives restarts**: a paused app stays paused when you reopen it
@@ -311,42 +318,59 @@ installing the app, restart Claude Desktop.
 
 ### Other agents
 
-The app's window shows these filled in. `/path/to/anycomputer` is the
-[binary in the app](#the-anycomputer-command).
+The app's window shows these filled in. They connect over HTTP, so the app has to
+be open: on a Mac, tick **Open at login** in its window if you like.
+`/path/to/anycomputer` is the [binary in the app](#the-anycomputer-command), which
+hands the token only to Claude Code and Codex themselves, and only if it is really
+the app that listens there.
 
-**Claude Code**:
-
-```bash
-claude mcp add computer -- /path/to/anycomputer stdio
-```
-
-**Codex** (`~/.codex/config.toml`):
-
-```toml
-[mcp_servers.computer]
-command = "/path/to/anycomputer"
-args = ["stdio"]
-```
-
-The binary starts the app in the background when the agent uses the first tool.
-If you quit the app after that, the agent can't bring it back: it is told to ask
-you. Before the binary sends the app's token, it checks that it really talks to
-the app.
-
-**Over HTTP**, the app has to be running. Claude Code:
+**Claude Code**, on macOS and Linux:
 
 ```bash
-claude mcp add --transport http computer http://127.0.0.1:8765/mcp --header "Authorization: Bearer <token>"
+claude mcp add-json --scope user computer '{"type":"http","url":"http://127.0.0.1:8765/mcp","headersHelper":"/path/to/anycomputer auth-headers"}'
 ```
 
-Codex versions that support streamable HTTP servers (check your version's docs
-for the exact keys):
+On Windows:
+
+```bash
+claude mcp add --scope user --transport http computer http://127.0.0.1:8765/mcp --header "Authorization: Bearer <token>"
+```
+
+**Codex** (`~/.codex/config.toml`). If your version doesn't know
+`http_headers_helper`, use `http_headers = { Authorization = "Bearer <token>" }`:
 
 ```toml
 [mcp_servers.computer]
 url = "http://127.0.0.1:8765/mcp"
-bearer_token_env_var = "ANYCOMPUTER_TOKEN"
+http_headers_helper = "/path/to/anycomputer auth-headers"
 ```
+
+**Others**, such as Cursor:
+
+```json
+{
+  "mcpServers": {
+    "computer": {
+      "type": "http",
+      "url": "http://127.0.0.1:8765/mcp",
+      "headers": { "Authorization": "Bearer <token>" }
+    }
+  }
+}
+```
+
+**Tools without HTTP** start the binary:
+
+```json
+{
+  "mcpServers": {
+    "computer": { "command": "/path/to/anycomputer", "args": ["stdio"] }
+  }
+}
+```
+
+It starts the app in the background when the agent uses the first tool. If you
+quit the app after that, the agent can't bring it back: it is told to ask you.
 
 ## Using with Claude's built-in computer-use tool
 

@@ -97,7 +97,7 @@
     </section>
 
     <section>
-      <h2>Stay in charge</h2>
+      <h2>Settings</h2>
       <ul class="rows">
         <li class="setting">
           <span>Pause agents from any app</span>
@@ -107,8 +107,12 @@
           <label for="pause-on-move">Pause when I move the mouse<span class="hint">Turn this off if you use the mouse to approve what an agent does, as in Claude Desktop.</span></label>
           <input id="pause-on-move" type="checkbox" />
         </li>
+        <li id="login-setting" class="setting" hidden>
+          <label for="open-at-login">Open at login<span class="hint">AI tools can only connect over HTTP while anycomputer is open.</span></label>
+          <input id="open-at-login" type="checkbox" />
+        </li>
       </ul>
-      <p id="pause-on-move-error" class="problem" hidden></p>
+      <p id="settings-error" class="problem" hidden></p>
     </section>
 
     <section>

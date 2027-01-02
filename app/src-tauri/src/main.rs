@@ -17,6 +17,8 @@
 #[cfg(target_os = "macos")]
 mod front_app;
 mod indicator;
+#[cfg(target_os = "macos")]
+mod login;
 mod permissions;
 mod settings;
 mod updates;
@@ -101,6 +103,9 @@ struct Snapshot {
     paused: bool,
     paused_by_mouse: bool,
     pause_on_mouse_move: bool,
+    /// Where the app can offer that.
+    #[cfg(target_os = "macos")]
+    open_at_login: login::OpenAtLogin,
     url: String,
     token: String,
     /// The binary that MCP clients can start, if this app comes with it.
@@ -128,6 +133,8 @@ fn get_state(
         paused: state.controller.is_paused(),
         paused_by_mouse: state.controller.pause_reason() == Some(PauseReason::Takeover),
         pause_on_mouse_move: state.settings.get().pause_on_mouse_move,
+        #[cfg(target_os = "macos")]
+        open_at_login: login::status(),
         url: format!("http://127.0.0.1:{APP_PORT}/mcp"),
         token: state.token.clone(),
         command: bridge_command(),
@@ -180,6 +187,15 @@ fn set_pause_on_mouse_move(on: bool, state: State<'_, AppState>) -> Result<(), S
         tracing::error!("can't save the setting: {e}");
     }
     Ok(())
+}
+
+/// Only in the window, where agents can't click.
+#[tauri::command]
+fn set_open_at_login(on: bool) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    return login::set(on);
+    #[cfg(not(target_os = "macos"))]
+    Err(format!("anycomputer can't change that on this system ({on})"))
 }
 
 /// The same as the item in the tray menu.
@@ -486,6 +502,7 @@ fn main() {
             get_state,
             set_paused,
             set_pause_on_mouse_move,
+            set_open_at_login,
             update_now,
             download_extension,
             restart,
@@ -607,6 +624,8 @@ fn main() {
             // The window says which permissions are missing.
             let permitted = anycomputer_platform::permissions().is_none_or(|p| p.all_granted());
             // The arguments stay the same when an update restarts the app.
+            #[cfg(target_os = "macos")]
+            let background = background || login::opened_at_login();
             let hidden = settings.get().start_hidden.unwrap_or(background && permitted);
             let _ = settings.update(|s| s.start_hidden = None);
             if !hidden {
