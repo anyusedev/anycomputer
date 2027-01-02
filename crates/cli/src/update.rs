@@ -16,6 +16,11 @@ const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub async fn run() -> anyhow::Result<()> {
     let keys = KEYS.context("this build can't update itself, as it isn't from a release")?;
+    // Found before replacing it, as Linux then calls this one deleted.
+    let current_exe = std::env::current_exe()?.canonicalize()?;
+    if let Some(cask) = homebrew_cask(&current_exe) {
+        bail!("Homebrew installed this copy, so update it with: brew upgrade --cask {cask}");
+    }
     let current: Version = env!("CARGO_PKG_VERSION").parse()?;
 
     // Fails only if there is one already. The downloads are public, so they
@@ -41,8 +46,6 @@ pub async fn run() -> anyhow::Result<()> {
     println!("Downloading anycomputer {}...", latest.version);
     let file = get(&package.url).await?.bytes().await?;
     verify(&file, package, keys, &package_name(), &latest.version)?;
-    // Found before replacing it, as Linux then calls this one deleted.
-    let current_exe = std::env::current_exe()?.canonicalize()?;
     replace_executable(&current_exe, &unpack(&file)?)?;
     println!("Updated anycomputer from {current} to {}.", latest.version);
     // That version may have newer update keys, and only it can tell whether there
@@ -54,6 +57,14 @@ pub async fn run() -> anyhow::Result<()> {
     }
     println!("Servers that are already running keep the old version until your MCP client starts them again.");
     Ok(())
+}
+
+/// The cask that this executable is from, if Homebrew installed it. Homebrew
+/// wouldn't know about an update that it didn't install itself. It keeps the
+/// files in <prefix>/Caskroom/<cask>/<version>.
+fn homebrew_cask(current: &Path) -> Option<&str> {
+    let cask = current.parent()?.parent()?;
+    (cask.parent()?.file_name()? == "Caskroom").then(|| cask.file_name()?.to_str())?
 }
 
 /// The name that scripts/package.sh gives to the CLI for this system.
@@ -124,4 +135,21 @@ fn replace_executable(current: &Path, new: &[u8]) -> anyhow::Result<()> {
         result
     };
     replace().with_context(|| format!("can't replace {}", current.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_homebrew_cask() {
+        for (path, cask) in [
+            ("/opt/homebrew/Caskroom/anycomputer-cli/0.1.0/anycomputer", Some("anycomputer-cli")),
+            ("/home/linuxbrew/.linuxbrew/Caskroom/anycomputer-cli/0.1.0/anycomputer", Some("anycomputer-cli")),
+            ("/usr/local/bin/anycomputer", None),
+            ("/anycomputer", None),
+        ] {
+            assert_eq!(homebrew_cask(Path::new(path)), cask, "{path}");
+        }
+    }
 }

@@ -104,6 +104,18 @@ Remote access (an agent in the cloud) should go through an authenticated
 tunnel or relay in front of the loopback server. Never bind a public
 interface.
 
+## Install
+
+On macOS, with [Homebrew](https://brew.sh):
+
+```bash
+brew install --cask anyusedev/tap/anycomputer
+```
+
+For only the CLI, also on Linux, it is `anyusedev/tap/anycomputer-cli`. For
+Windows, and the app on Linux, download it from the
+[latest release](https://github.com/anyusedev/anycomputer/releases/latest).
+
 ## Updates
 
 The app and the CLI from a [release](https://github.com/anyusedev/anycomputer/releases)
@@ -117,9 +129,11 @@ can update themselves. The builds in the next section can't.
   app that your account may not change.
 - **CLI**: run `anycomputer update`. Servers that are already running keep the
   old version until your MCP client starts them again.
-
 - **Extension for Claude Desktop**: it doesn't update itself. Install the
   `.mcpb` file of the new release over it.
+- **From Homebrew**: the app updates itself all the same, and `brew upgrade`
+  leaves it alone if it is already up to date. The CLI only updates with
+  `brew upgrade`.
 
 The app and the CLI only install files that are signed with both of the project's
 update keys, for the version that was announced. One key is Ed25519, and the
@@ -387,7 +401,8 @@ restarts; the one to control the Mac takes effect immediately.
    Desktop, signs the other packages with the update keys, checks them, and
    drafts a release.
 3. Try the draft's files, then publish it. Installed copies update to it from
-   then on.
+   then on. The [Homebrew tap](https://github.com/anyusedev/homebrew-tap) finds
+   it within about an hour, or right away if you run its `update` workflow.
 
 Don't mark a release as a pre-release: installed copies don't see those.
 
@@ -435,7 +450,10 @@ two releases, as installed copies only trust the keys that they have:
 2. Before any other release, run `scripts/update-keys.sh switch <version>`. It
    checks the published release, and makes the next keys the current ones. Merge
    what it changes, and run `scripts/update-keys.sh upload` with the new entry.
-   From then on, releases are signed with the new keys.
+   From then on, releases are signed with the new keys. Also copy
+   `scripts/update-keys.pub` to the
+   [Homebrew tap](https://github.com/anyusedev/homebrew-tap), or it stays on the
+   old version.
 
 Keep the release of step 1 and its files on GitHub. Each pair of keys has its own
 `latest-*.json`, and the one of older keys keeps pointing to that release. So a
