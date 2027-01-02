@@ -242,7 +242,7 @@ impl Updates {
         let hidden = self.app.get_webview_window("main").is_some_and(|w| !w.is_visible().unwrap_or(true));
         // Without this an update could hand control back to an agent, so don't
         // update if it can't be saved.
-        self.settings.update(|s| (s.paused, s.start_hidden) = (self.controller.is_paused(), hidden))?;
+        self.settings.update(|s| (s.paused, s.start_hidden) = (self.controller.is_paused(), Some(hidden)))?;
 
         let installing = update.clone();
         // On Windows this ends the process, and the installer starts the app again.
@@ -252,13 +252,13 @@ impl Updates {
                 // Too much is shut down to go on. Start the old version again.
                 tracing::error!("can't install the update: {e}");
                 let failed = Some(update.version.clone());
-                let saved = self.settings.update(|s| (s.start_hidden, s.failed_update) = (false, failed));
+                let saved = self.settings.update(|s| (s.start_hidden, s.failed_update) = (Some(false), failed));
                 if let Err(e) = saved {
                     tracing::error!("can't save that the update failed: {e}");
                 }
                 self.restart().await;
             }
-            let _ = self.settings.update(|s| s.start_hidden = false);
+            let _ = self.settings.update(|s| s.start_hidden = None);
             return Err(e.into());
         }
         self.restart().await

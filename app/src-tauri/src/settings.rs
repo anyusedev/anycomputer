@@ -13,8 +13,10 @@ pub struct Settings {
     pub paused: bool,
     /// Whether to install updates without being asked.
     pub auto_update: bool,
-    /// Keep the window hidden at the next start, as it was before an update.
-    pub start_hidden: bool,
+    /// Whether to keep the window hidden at the next start, as it was before an
+    /// update. Only set while an update restarts the app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_hidden: Option<bool>,
     /// The version whose installer could not be started, which restarted the
     /// app. Trying that again by itself could go on forever.
     pub failed_update: Option<String>,
@@ -22,7 +24,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { paused: false, auto_update: true, start_hidden: false, failed_update: None }
+        Self { paused: false, auto_update: true, start_hidden: None, failed_update: None }
     }
 }
 

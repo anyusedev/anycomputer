@@ -99,8 +99,11 @@ downscaled screenshots → full resolution. Failures come back as tool errors
   (including screenshots) is refused.
 - **Loopback + token**: HTTP listens on `127.0.0.1` only, requires
   `Authorization: Bearer <token>`, and validates the `Host` header (against
-  DNS rebinding). The app stores its token in its data directory, readable
-  only by you (mode 0600; on Windows, your user profile's permissions).
+  DNS rebinding). Programs that connect over HTTP send the token to whatever
+  listens on that port, so keep the app running if others use this computer too.
+  The `anycomputer` binary checks first that it is the app. The app stores its
+  token in its data directory, readable only by you (mode 0600; on Windows, your
+  user profile's permissions).
 - **Pausing survives restarts**: a paused app stays paused when you reopen it
   or when it updates itself, until you resume it.
 - **Signed updates only**: see [Updates](#updates).
@@ -312,8 +315,9 @@ args = ["stdio"]
 ```
 
 The binary starts the app in the background when the agent uses the first tool.
-If you quit the app while an agent is connected, that agent can't bring it back:
-it is told to ask you.
+If you quit the app after that, the agent can't bring it back: it is told to ask
+you. Before the binary sends the app's token, it checks that it really talks to
+the app.
 
 **Over HTTP**, the app has to be running. Claude Code:
 

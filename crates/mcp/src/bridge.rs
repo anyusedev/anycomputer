@@ -15,16 +15,16 @@ use rmcp::model::{
 };
 use rmcp::service::{PeerRequestOptions, RequestContext, RunningService, ServiceError};
 use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::transport::common::client_side_sse::ExponentialBackoff;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::{ErrorData, RoleClient, RoleServer, ServerHandler, ServiceExt, tool_handler};
-use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::ComputerUseServer;
 use crate::server::server_config;
+use crate::{ComputerUseServer, http};
 
 const POLL: Duration = Duration::from_millis(200);
 /// How long the app may take to answer a new connection.
@@ -51,18 +51,26 @@ pub struct App {
 /// An MCP server that passes every tool call on to the app.
 pub struct Bridge {
     app: App,
-    /// Whether the app has answered before. Locked while connecting, so that
-    /// calls at the same time start it only once.
-    seen: Mutex<bool>,
+    /// Locked while connecting, so that calls at the same time start the app
+    /// only once.
+    state: Mutex<State>,
     calls: TaskTracker,
     closing: CancellationToken,
+}
+
+#[derive(Default)]
+struct State {
+    /// Whether the app has answered before.
+    seen: bool,
+    /// When a call last waited for the app in vain.
+    gave_up: Option<Instant>,
 }
 
 type Connection = RunningService<RoleClient, ()>;
 
 impl Bridge {
     pub fn new(app: App) -> Self {
-        Self { app, seen: Mutex::new(false), calls: TaskTracker::new(), closing: CancellationToken::new() }
+        Self { app, state: Mutex::default(), calls: TaskTracker::new(), closing: CancellationToken::new() }
     }
 
     /// Call this before the process exits: it cancels the calls that are still
@@ -82,10 +90,12 @@ impl Bridge {
     /// either comes back by itself, as after an update, or the person quit it,
     /// maybe to stop the agent.
     async fn connect(&self) -> Result<Connection, String> {
-        let mut seen = self.seen.lock().await;
+        let asked = Instant::now();
+        let mut state = self.state.lock().await;
         let mut connection = self.try_connect().await?;
-        if connection.is_none() {
-            let wait = if *seen {
+        // Calls that stood in line while another one waited don't wait once more.
+        if connection.is_none() && state.gave_up.is_none_or(|gave_up| gave_up < asked) {
+            let wait = if state.seen {
                 RESTART
             } else {
                 let start = self.app.start.clone();
@@ -98,42 +108,59 @@ impl Bridge {
                 connection = self.try_connect().await?;
             }
         }
-        let connection = connection.ok_or(if *seen {
-            "The anycomputer app is not running any more. The user may have quit it to stop you: \
-             ask them whether to go on, and to open it again if so."
-        } else {
-            "The anycomputer app does not answer. Ask the user to open it and check what its window says."
-        })?;
-        *seen = true;
+        let Some(connection) = connection else {
+            state.gave_up = Some(Instant::now());
+            return Err(if state.seen {
+                "The anycomputer app is not running any more. The user may have quit it to stop you: \
+                 ask them whether to go on, and to open it again if so."
+            } else {
+                "The anycomputer app does not answer. Ask the user to open it and check what its window says."
+            }
+            .into());
+        };
+        state.seen = true;
         Ok(connection)
     }
 
     /// Returns nothing if the app isn't there, or not ready yet.
     async fn try_connect(&self) -> Result<Option<Connection>, String> {
-        let url = format!("http://127.0.0.1:{}/mcp", self.app.port);
-        if TcpStream::connect(("127.0.0.1", self.app.port)).await.is_err() {
-            return Ok(None);
-        }
-        let token = std::fs::read_to_string(&self.app.token_file).map_err(|e| {
-            format!("Can't read the token of the anycomputer app from {}: {e}.", self.app.token_file.display())
-        })?;
-        // Never through a proxy or to another address: the token is for the app only.
+        let url = format!("http://127.0.0.1:{}", self.app.port);
+        // Never through a proxy or to another address.
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .pool_max_idle_per_host(0)
             .build()
             .map_err(|e| format!("Can't connect to the anycomputer app: {e}."))?;
-        let config = StreamableHttpClientTransportConfig::with_uri(url)
-            .auth_header(token.trim())
+
+        // Anyone's program may listen there while the app isn't running, so send
+        // the token only to one that knows it already.
+        let challenge = http::generate_token();
+        let asked = client.get(format!("{url}/identity/{challenge}")).timeout(HANDSHAKE).send();
+        let Ok(answer) = asked.await else { return Ok(None) };
+        let token = std::fs::read_to_string(&self.app.token_file).map_err(|e| {
+            format!("Can't read the token of the anycomputer app from {}: {e}.", self.app.token_file.display())
+        })?;
+        let token = token.trim();
+        let expected = http::identity(token, &challenge);
+        if answer.content_length() != Some(expected.len() as u64) || answer.text().await.ok() != Some(expected) {
+            return Err(format!(
+                "Another program is using port {} of this computer, such as the anycomputer app of another user, or \
+                 an older version of it. Ask the user to quit it, and then to open their own anycomputer app.",
+                self.app.port
+            ));
+        }
+
+        let mut config = StreamableHttpClientTransportConfig::with_uri(format!("{url}/mcp"))
+            .auth_header(token)
             .reinit_on_expired_session(false);
+        // If the app ends during a call, its answer is lost. By default, this would
+        // go on asking for it forever.
+        let mut never = ExponentialBackoff::default();
+        never.max_times = Some(0);
+        config.retry_config = Arc::new(never);
         match timeout(HANDSHAKE, ().serve(StreamableHttpClientTransport::with_client(client, config))).await {
             Ok(Ok(connection)) => Ok(Some(connection)),
-            Ok(Err(e)) if e.is_authorization_required() => Err(format!(
-                "Another program is using port {} of this computer, such as the anycomputer app of another user. \
-                 Ask the user to quit it, and then to open their own anycomputer app.",
-                self.app.port
-            )),
             Ok(Err(e)) => {
                 tracing::warn!("can't connect to the app: {e}");
                 Ok(None)
@@ -222,10 +249,11 @@ mod tests {
     use anycomputer_protocol::v1::perform_response::Result as Outcome;
     use anycomputer_protocol::v1::{CursorPosition, PerformRequest, PerformResponse, Point};
     use serde_json::{Value, json};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::mpsc;
 
     use super::*;
-    use crate::http;
 
     const TOKEN: &str = "the token of the app";
 
@@ -286,6 +314,26 @@ mod tests {
             let server = ComputerUseServer::new(self.computer.clone());
             tokio::spawn(http::serve(self.addr, server, TOKEN.into(), cancel.clone()));
             cancel
+        }
+
+        async fn is_up(&self) -> bool {
+            TcpStream::connect(self.addr).await.is_ok()
+        }
+
+        /// Run, and wait until it answers.
+        async fn run_now(&self) -> CancellationToken {
+            let running = self.run();
+            while !self.is_up().await {
+                sleep(POLL).await;
+            }
+            running
+        }
+
+        async fn quit(&self, running: CancellationToken) {
+            running.cancel();
+            while self.is_up().await {
+                sleep(POLL).await;
+            }
         }
 
         /// A bridge that takes a while to start this app.
@@ -352,32 +400,40 @@ mod tests {
     #[tokio::test]
     async fn finds_the_app_again_but_does_not_start_it_again() {
         let app = FakeApp::new("restart");
-        let running = app.run();
-        while TcpStream::connect(app.addr).await.is_err() {
-            sleep(POLL).await;
-        }
+        let running = app.run_now().await;
         let client = client_of(app.bridge()).await;
         assert_eq!(text(&ask(&client).await), "[1, 2]");
 
         // As after an update, while the agent goes on.
-        running.cancel();
-        while TcpStream::connect(app.addr).await.is_ok() {
-            sleep(POLL).await;
-        }
+        app.quit(running).await;
         let (result, running) = tokio::join!(ask(&client), async {
             sleep(Duration::from_millis(500)).await;
             app.run()
         });
         assert_eq!(text(&result), "[1, 2]");
 
-        // The person quits it.
-        running.cancel();
-        while TcpStream::connect(app.addr).await.is_ok() {
-            sleep(POLL).await;
+        // The person quits it. Calls at the same time wait for it only once.
+        app.quit(running).await;
+        let start = Instant::now();
+        let results = tokio::join!(ask(&client), ask(&client), ask(&client));
+        for result in [results.0, results.1, results.2] {
+            assert!(result["isError"] == true && text(&result).contains("not running any more"), "{result}");
         }
-        let result = ask(&client).await;
-        assert!(result["isError"] == true && text(&result).contains("not running any more"), "{result}");
+        assert!(start.elapsed() < RESTART * 2, "{:?}", start.elapsed());
         assert_eq!(app.starts.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn says_when_the_app_ends_during_a_call() {
+        let mut app = FakeApp::new("ends");
+        let running = app.run_now().await;
+        let client = client_of(app.bridge()).await;
+        let (result, _) = tokio::join!(timeout(Duration::from_secs(10), client.call_tool(hold_key())), async {
+            assert_eq!(app.event().await, "holding");
+            running.cancel();
+        });
+        let result = serde_json::to_value(result.expect("an answer").unwrap()).unwrap();
+        assert!(result["isError"] == true && text(&result).contains("broke off"), "{result}");
     }
 
     #[tokio::test]
@@ -415,11 +471,30 @@ mod tests {
 
         // Someone else's app, with another token.
         std::fs::write(&app.token_file, "another token").unwrap();
-        let _running = app.run();
-        while TcpStream::connect(app.addr).await.is_err() {
-            sleep(POLL).await;
-        }
+        let _running = app.run_now().await;
         let result = ask(&client).await;
         assert!(result["isError"] == true && text(&result).contains("another user"), "{result}");
+    }
+
+    #[tokio::test]
+    async fn keeps_the_token_from_other_programs() {
+        let app = FakeApp::new("stranger");
+        let stranger = TcpListener::bind(app.addr).await.unwrap();
+        let received = tokio::spawn(async move {
+            let (mut stream, _) = stranger.accept().await.unwrap();
+            let mut received = vec![0; 8192];
+            let length = stream.read(&mut received).await.unwrap();
+            let answer =
+                format!("HTTP/1.1 200 OK\r\nContent-Length: 64\r\nConnection: close\r\n\r\n{}", "0".repeat(64));
+            stream.write_all(answer.as_bytes()).await.unwrap();
+            // It gets no second request.
+            let more = timeout(Duration::from_secs(1), stranger.accept()).await;
+            (String::from_utf8_lossy(&received[..length]).into_owned(), more.is_ok())
+        });
+        let client = client_of(app.bridge()).await;
+        let result = ask(&client).await;
+        assert!(result["isError"] == true && text(&result).contains("Another program"), "{result}");
+        let (received, more) = received.await.unwrap();
+        assert!(received.starts_with("GET /identity/") && !received.contains(TOKEN) && !more, "{received}");
     }
 }

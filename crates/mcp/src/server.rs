@@ -174,6 +174,8 @@ fn point([x, y]: [i32; 2]) -> Point {
     Point { x, y }
 }
 
+// Agents that stay connected while the app updates itself keep the list of tools of
+// the older version. So a tool has to go on accepting what it accepted before.
 #[tool_router(vis = "pub(crate)")]
 impl ComputerUseServer {
     #[tool(

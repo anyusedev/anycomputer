@@ -317,6 +317,8 @@ fn main() {
     let controller = Arc::new(Controller::new(true));
     let hotkey_controller = controller.clone();
     let background = std::env::args().any(|arg| arg == BACKGROUND);
+    #[cfg(target_os = "macos")]
+    let started = std::time::Instant::now();
 
     let builder = tauri::Builder::default();
     // Several MCP clients may start it at once, and the person may open it while
@@ -435,13 +437,12 @@ fn main() {
             app.manage(state);
             build_tray(&handle)?;
             // Hidden in tauri.conf.json, so that it doesn't flash up after an update.
-            let after_update = settings.get().start_hidden;
-            if after_update {
-                let _ = settings.update(|s| s.start_hidden = false);
-            }
             // The window says which permissions are missing.
             let permitted = anycomputer_platform::permissions().is_none_or(|p| p.accessibility && p.screen_recording);
-            if !(after_update || background && permitted) {
+            // The arguments stay the same when an update restarts the app.
+            let hidden = settings.get().start_hidden.unwrap_or(background && permitted);
+            let _ = settings.update(|s| s.start_hidden = None);
+            if !hidden {
                 show_window(&handle);
             }
             tauri::async_runtime::spawn(async move { updates.run().await });
@@ -458,10 +459,13 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("error while starting the app")
-        .run(|app, event| {
-            // The person opened it while it was running.
+        .run(move |app, event| {
+            // The person opened it while it was running. Or a second MCP client
+            // did at the same time as the one that started it.
             #[cfg(target_os = "macos")]
-            if let RunEvent::Reopen { .. } = event {
+            if let RunEvent::Reopen { .. } = event
+                && !(background && started.elapsed() < std::time::Duration::from_secs(10))
+            {
                 show_window(app);
             }
             if let RunEvent::Exit = event {

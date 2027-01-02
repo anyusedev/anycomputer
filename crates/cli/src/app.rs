@@ -2,6 +2,7 @@
 //! its calls on to.
 
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
@@ -24,8 +25,11 @@ fn executable() -> Option<PathBuf> {
     if let Some(app) = std::env::var_os("ANYCOMPUTER_APP") {
         return Some(app.into());
     }
-    // It may have been started through a link.
-    let this = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let this = std::env::current_exe().ok()?;
+    // It may have been started through a link. On Windows, this would give a kind
+    // of path that not every program takes.
+    #[cfg(unix)]
+    let this = this.canonicalize().ok()?;
     // An AppImage is only mounted while it runs, so start the file itself. The
     // variables can also be those of another AppImage that started this.
     if let (Some(image), Some(mounted)) = (std::env::var_os("APPIMAGE"), std::env::var_os("APPDIR"))
@@ -63,6 +67,9 @@ fn launch(app: &Path) -> std::io::Result<()> {
 
 #[cfg(target_os = "linux")]
 fn launch(app: &Path) -> std::io::Result<()> {
+    if ["DISPLAY", "WAYLAND_DISPLAY"].iter().all(|name| std::env::var_os(name).is_none()) {
+        return Err(std::io::Error::other("the MCP client doesn't pass the DISPLAY variable on"));
+    }
     spawn(Command::new(app).arg(BACKGROUND))
 }
 
@@ -77,44 +84,34 @@ fn spawn(command: &mut Command) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Ask Explorer to start it, like a click in the Start menu, rather than start it
+/// from here. Otherwise it could end with the MCP client, run as administrator if
+/// the client does, or, with a client from the Microsoft Store such as Claude
+/// Desktop, get a data folder of its own, and so another token.
 #[cfg(windows)]
 fn launch(app: &Path) -> std::io::Result<()> {
-    use std::os::windows::process::CommandExt;
-    use windows::Win32::Foundation::{
-        APPMODEL_ERROR_NO_PACKAGE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation,
+    use windows::Win32::System::Com::{
+        CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IDispatch, IServiceProvider,
     };
-    use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
-    use windows::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
-    use windows::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Shell::{
+        CSIDL_DESKTOP, IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellWindows, SID_STopLevelBrowser,
+        SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows,
+    };
+    use windows::core::{BSTR, Interface};
 
-    // SAFETY: plain calls. Without a buffer, the first only asks for the length.
-    let packaged = unsafe {
-        // Otherwise the app would keep the client's pipes open.
-        for std in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
-            if let Ok(handle) = GetStdHandle(std) {
-                let _ = SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0));
-            }
-        }
-        GetCurrentPackageFullName(&mut 0, None) != APPMODEL_ERROR_NO_PACKAGE
-    };
-    let mut command = if packaged {
-        // Programs that a Store-style app starts, such as Claude Desktop, may get
-        // a data folder of their own, and the app would then have another token
-        // there. Explorer starts it outside of that, but can't pass arguments on,
-        // so its window shows.
-        let mut explorer = Command::new("explorer.exe");
-        explorer.arg(app);
-        explorer
-    } else {
-        let mut command = Command::new(app);
-        command.arg(BACKGROUND);
-        command
-    };
-    command
-        .creation_flags((DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP).0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
+    let (app, none) = (BSTR::from(app.to_string_lossy().as_ref()), VARIANT::default());
+    // SAFETY: plain calls, on objects that are only used in this thread.
+    unsafe {
+        // Fails if this thread has done it in another way, which is fine too.
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+        let desktop = VARIANT::from(CSIDL_DESKTOP as i32);
+        let desktop = windows.FindWindowSW(&desktop, &none, SWC_DESKTOP, &mut 0, SWFO_NEEDDISPATCH)?;
+        let browser: IShellBrowser = desktop.cast::<IServiceProvider>()?.QueryService(&SID_STopLevelBrowser)?;
+        let view: IDispatch = browser.QueryActiveShellView()?.GetItemObject(SVGIO_BACKGROUND)?;
+        let explorer: IShellDispatch2 = view.cast::<IShellFolderViewDual>()?.Application()?.cast()?;
+        explorer.ShellExecute(&app, &VARIANT::from(BACKGROUND), &none, &none, &none)?;
+    }
     Ok(())
 }
