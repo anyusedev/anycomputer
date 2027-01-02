@@ -9,6 +9,7 @@ license.workspace = true
 anycomputer-protocol.workspace = true
 async-trait.workspace = true
 enigo.workspace = true
+fast_image_resize.workspace = true
 image.workspace = true
 serde.workspace = true
 thiserror.workspace = true
