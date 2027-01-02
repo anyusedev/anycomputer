@@ -715,6 +715,21 @@ impl Drop for AppData {
     }
 }
 
+/// Check whether the app keeps the screen on, which it only does on macOS.
+#[track_caller]
+fn expect_screen_kept_on(expected: bool) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let kept_on = || {
+        let out = Command::new("pmset").args(["-g", "assertions"]).output().unwrap();
+        let out = String::from_utf8_lossy(&out.stdout).into_owned();
+        out.lines().any(|line| line.contains("(anycomputer-app)") && line.contains("PreventUserIdleDisplaySleep"))
+    };
+    let found = wait_for(ARRIVAL, || (kept_on() == expected).then_some(()));
+    assert!(found.is_some(), "the app keeps the screen on: {}, expected: {expected}", !expected);
+}
+
 fn app_drives_the_desktop(probe: &Probe) {
     let Some(app) = std::env::var_os("ANYCOMPUTER_APP") else {
         println!("skipped: set ANYCOMPUTER_APP to the app's executable to test it");
@@ -735,6 +750,7 @@ fn app_drives_the_desktop(probe: &Probe) {
     // Moving the mouse doesn't pause it, as someone may have set in the window.
     let mut agent = start(r#"{"pause_on_mouse_move": false}"#);
     click_and_type(&mut agent);
+    expect_screen_kept_on(true);
     let moved_to = (probe.origin.0 + 150, probe.origin.1 + 90);
     probe.move_pointer(moved_to);
     wait_for(ARRIVAL, || (probe.pointer() == moved_to).then_some(())).expect("the pointer to move");
@@ -761,6 +777,7 @@ fn app_drives_the_desktop(probe: &Probe) {
     let reason = paused.expect("the hotkey to pause control");
     assert!(reason.contains("paused"), "{reason}");
     agent.client.call_err("computer_screenshot", json!({}));
+    expect_screen_kept_on(false);
 
     // It cleans up when it is asked to stop.
     agent.client.stop(Stop::Terminate);
@@ -786,7 +803,13 @@ fn app_drives_the_desktop(probe: &Probe) {
     agent.call("computer_type", json!({"text": "back"}));
     wait_for(ARRIVAL, || probe.text().ends_with("back").then_some(()))
         .expect("the text to arrive in the window before");
+    // The screen may turn off again even if the app crashes.
+    expect_screen_kept_on(true);
+    if cfg!(target_os = "macos") {
+        assert!(Command::new("pkill").args(["-KILL", "-x", "anycomputer-app"]).status().unwrap().success());
+    }
     agent.client.stop(Stop::Terminate);
+    expect_screen_kept_on(false);
 
     assert!(saved.contains(r#""paused": true"#), "the app forgot that control was paused: {saved}");
     #[cfg(target_os = "linux")]

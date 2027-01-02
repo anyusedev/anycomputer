@@ -91,6 +91,10 @@ downscaled screenshots → full resolution. Failures come back as tool errors
 - **Human takeover**: if the pointer moves between agent actions (you
   grabbed the mouse), control pauses and the app's window opens, where you can
   resume. You can turn this off there, but agents can't.
+- **The screen stays on while an agent works** (macOS), so that the Mac doesn't
+  lock in the middle of a job. Once agents have done nothing for 5 minutes,
+  control is paused or the app ends, your Mac's own settings decide again. You
+  can still lock it yourself at any time.
 - **Cancelling stops an action halfway**: when the MCP client cancels a call,
   it ends within about a second, and held keys and buttons are let go.
 - **Agents can't operate the app itself**: clicks, drags and scrolls on its
@@ -393,8 +397,8 @@ cargo test -p anycomputer-cli --test windows_desktop -- --ignored   # Windows
   arrive, and that screenshots show the window where it is. They also check
   that control pauses when you move the pointer, and that HTTP needs the token.
   Set `ANYCOMPUTER_APP` to the desktop app's executable to also test the app,
-  including refusals on its own window, the pause hotkey, and the binary that
-  starts it and passes calls on to it. On macOS, the
+  including refusals on its own window, the pause hotkey, keeping the screen on
+  (macOS), and the binary that starts it and passes calls on to it. On macOS, the
   terminal needs the [two permissions](#macos-permissions). On Linux you can
   run them without touching your desktop:
   `xvfb-run -s "-screen 0 2560x1440x24" cargo test ...`
