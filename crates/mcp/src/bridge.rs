@@ -27,6 +27,9 @@ use crate::server::server_config;
 use crate::{ComputerUseServer, http};
 
 const POLL: Duration = Duration::from_millis(200);
+/// How long the system may take to connect to the app's port. Windows tries for
+/// two seconds if nothing listens there.
+const CONNECT: Duration = Duration::from_millis(500);
 /// How long the app may take to answer a new connection.
 const HANDSHAKE: Duration = Duration::from_secs(5);
 /// How long the app may take to start.
@@ -92,9 +95,10 @@ impl Bridge {
     async fn connect(&self) -> Result<Connection, String> {
         let asked = Instant::now();
         let mut state = self.state.lock().await;
-        let mut connection = self.try_connect().await?;
         // Calls that stood in line while another one waited don't wait once more.
-        if connection.is_none() && state.gave_up.is_none_or(|gave_up| gave_up < asked) {
+        let waited = state.gave_up.is_some_and(|gave_up| gave_up >= asked);
+        let mut connection = if waited { None } else { self.try_connect().await? };
+        if connection.is_none() && !waited {
             let wait = if state.seen {
                 RESTART
             } else {
@@ -109,7 +113,9 @@ impl Bridge {
             }
         }
         let Some(connection) = connection else {
-            state.gave_up = Some(Instant::now());
+            if !waited {
+                state.gave_up = Some(Instant::now());
+            }
             return Err(if state.seen {
                 "The anycomputer app is not running any more. The user may have quit it to stop you: \
                  ask them whether to go on, and to open it again if so."
@@ -130,6 +136,7 @@ impl Bridge {
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .pool_max_idle_per_host(0)
+            .connect_timeout(CONNECT)
             .build()
             .map_err(|e| format!("Can't connect to the anycomputer app: {e}."))?;
 
