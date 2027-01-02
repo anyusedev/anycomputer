@@ -5,7 +5,7 @@
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::{Probe, run};
+pub use linux::{APP_FLAG, Probe, run, run_app};
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -66,8 +66,10 @@ pub enum Event {
         at: (i32, i32),
     },
     /// The pointer moved; `dragging` if the left button was down.
+    /// `by` is how far to the right and down, where the system says that itself.
     Move {
         at: (i32, i32),
+        by: Option<(i32, i32)>,
         dragging: bool,
     },
     Scroll {

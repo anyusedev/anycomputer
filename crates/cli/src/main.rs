@@ -3,11 +3,11 @@
 //! the desktop app, which it starts if needed. With `--standalone`, it controls
 //! the computer by itself, and so does `anycomputer http`, a headless server for
 //! clients that connect over Streamable HTTP.
-//! `anycomputer update` replaces the executable with the latest release, unless
-//! it is the one inside the app, which the app updates.
+//! `anycomputer auth-headers` is for those that connect to the app over HTTP.
+//! `anycomputer extension` is for the extension for Claude Desktop.
 
 mod app;
-mod update;
+mod extension;
 #[cfg(any(windows, test))]
 mod windows_path;
 
@@ -51,8 +51,15 @@ enum Command {
         #[command(flatten)]
         options: Options,
     },
-    /// Update this executable to the latest release.
-    Update,
+    /// Print the headers that a client of the app's HTTP server has to send, as JSON.
+    ///
+    /// For clients that get them from a command, such as Claude Code (`headersHelper`) and Codex
+    /// (`http_headers_helper`). Their settings then don't need the token, and it only goes to the
+    /// app: this fails if another program listens in its place.
+    AuthHeaders,
+    /// Run the installed app's executable over stdin/stdout, for Claude Desktop's extension.
+    #[command(hide = true)]
+    Extension,
     /// Put this executable's folder on the PATH, or take it off. For the installer.
     #[cfg(windows)]
     #[command(hide = true)]
@@ -72,7 +79,7 @@ struct Options {
     #[arg(long)]
     max_height: Option<u32>,
     /// Don't pause when the pointer is moved by someone else between actions.
-    #[arg(long, env = "ANYCOMPUTER_NO_TAKEOVER_DETECTION")]
+    #[arg(long)]
     no_takeover_detection: bool,
 }
 
@@ -91,11 +98,13 @@ fn main() -> anyhow::Result<()> {
         .init();
 
     let cli = Cli::parse();
+    if let Some(Command::Extension) = cli.command {
+        extension::hand_over();
+    }
 
-    // For every HTTP client, as `update` needs TLS. Fails only if there is one
-    // already. The downloads are public, so they don't need the post-quantum
-    // algorithms that this provider lacks; the one that has them needs more tools
-    // to build.
+    // The HTTP client only talks to the app, without TLS. But if it is built with
+    // TLS, as it is together with the app, it wants one of these all the same.
+    // Fails only if there is one already. Another one needs more tools to build.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 
@@ -143,13 +152,18 @@ async fn stop_signal() {
 
 async fn serve(cli: Cli) -> anyhow::Result<()> {
     let (transport, options) = match cli.command {
-        Some(Command::Update) => return update::run().await,
         #[cfg(windows)]
         Some(Command::WindowsPath { action }) => return windows_path::run(action),
         Some(Command::Http { port, token, options }) => (Transport::Http { port, token }, options),
         Some(Command::Stdio { standalone: true, options }) => (Transport::Stdio, options),
         Some(Command::Stdio { standalone: false, options }) => return bridge(options).await,
-        None => return bridge(Options::default()).await,
+        Some(Command::AuthHeaders) => {
+            let token = app::app()?.verified_token().await.map_err(anyhow::Error::msg)?;
+            println!("{}", serde_json::json!({"Authorization": format!("Bearer {token}")}));
+            return Ok(());
+        }
+        // The extension gets here only if the installed app couldn't take over.
+        Some(Command::Extension) | None => return bridge(Options::default()).await,
     };
     let display = options.display.map_or(DisplaySelector::Primary, DisplaySelector::Index);
     let default = ScreenshotBounds::default();
@@ -170,8 +184,8 @@ async fn bridge(options: Options) -> anyhow::Result<()> {
     // Rather than ignore them: the app has settings of its own.
     anyhow::ensure!(
         options == Options::default(),
-        "--display, --max-width, --max-height and --no-takeover-detection (or ANYCOMPUTER_NO_TAKEOVER_DETECTION) \
-         only work with --standalone, as the app controls the computer otherwise"
+        "--display, --max-width, --max-height and --no-takeover-detection only \
+         work with --standalone, as the app controls the computer otherwise"
     );
     let bridge = Bridge::new(app::app()?);
     let close = bridge.close();

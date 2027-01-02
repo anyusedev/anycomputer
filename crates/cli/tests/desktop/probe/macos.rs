@@ -172,6 +172,22 @@ impl Probe {
         self.events.lock().unwrap().clear();
     }
 
+    /// Put the middle of the window over this point of the screen, in logical
+    /// coordinates, until the returned value is dropped.
+    pub fn cover(&self, (x, y): (i32, i32)) -> Covering {
+        let before = with_ui(|ui, _| {
+            let frame = ui.window.frame();
+            let middle = NSPoint::new(
+                f64::from(x) - frame.size.width / 2.0,
+                f64::from(self.screen.1 - y) - frame.size.height / 2.0,
+            );
+            ui.window.setFrameOrigin(middle);
+            ui.window.orderFrontRegardless();
+            frame.origin
+        });
+        Covering(before)
+    }
+
     pub fn events(&self) -> Vec<Event> {
         self.events.lock().unwrap().clone()
     }
@@ -193,6 +209,15 @@ impl Probe {
     }
 }
 
+/// The window is somewhere else meanwhile.
+pub struct Covering(NSPoint);
+
+impl Drop for Covering {
+    fn drop(&mut self) {
+        with_ui(|ui, _| ui.window.setFrameOrigin(self.0));
+    }
+}
+
 fn rect(x: i32, y: i32, width: i32, height: i32) -> NSRect {
     NSRect::new(NSPoint::new(x.into(), y.into()), NSSize::new(width.into(), height.into()))
 }
@@ -206,6 +231,7 @@ fn record(e: &NSEvent, events: &Mutex<Vec<Event>>) -> bool {
     let mods = mods(e.modifierFlags());
     let press = |button| Event::Press { button, at: at(), clicks: e.clickCount() as u32, mods };
     let release = |button| Event::Release { button, at: at() };
+    let moved = |dragging| Event::Move { at: at(), by: Some((e.deltaX() as i32, e.deltaY() as i32)), dragging };
     let mut pass_on = false;
     let event = match e.r#type() {
         NSEventType::LeftMouseDown => press(Button::Left),
@@ -214,8 +240,8 @@ fn record(e: &NSEvent, events: &Mutex<Vec<Event>>) -> bool {
         NSEventType::LeftMouseUp => release(Button::Left),
         NSEventType::RightMouseUp => release(Button::Right),
         NSEventType::OtherMouseUp => release(Button::Middle),
-        NSEventType::MouseMoved => Event::Move { at: at(), dragging: false },
-        NSEventType::LeftMouseDragged => Event::Move { at: at(), dragging: true },
+        NSEventType::MouseMoved => moved(false),
+        NSEventType::LeftMouseDragged => moved(true),
         NSEventType::ScrollWheel => {
             let (x, y) = (e.scrollingDeltaX(), e.scrollingDeltaY());
             let (direction, amount) = match (x, y) {

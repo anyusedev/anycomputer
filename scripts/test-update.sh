@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Test updating end to end on this system: build the app and the CLI in an old
-# and a new version, serve the new one from this machine, and check that the old
-# ones turn into it, and so does the CLI inside the app. The update keys have
-# changed since the old version, so it has to install the version in between first. It uses throwaway keys, and needs minisign 2 and a desktop
-# (on Linux, an X server). Don't run it while anycomputer is running: it uses the same port
-# and, except on Linux, the same data folder.
+# Test updating end to end on this system: build the app in an old and a new
+# version, serve the new one from this machine, and check that the old one turns
+# into it, and so does the CLI inside it. The update keys have changed since the
+# old version, so it has to install the version in between first. It uses throwaway
+# keys, and needs minisign 2 and a desktop (on Linux, an X server). Don't run it
+# while anycomputer is running: it uses the same port and, except on Linux, the
+# same data folder.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 old=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
@@ -59,7 +60,7 @@ build() { # <version> <name of the keys that it accepts> <folder for the package
   rm -rf target/release/bundle
   case $os in macos) bundles=app ;; linux) bundles=appimage ;; windows) bundles=nsis ;; esac
   scripts/build-app.sh --bundles "$bundles" --config "$config"
-  scripts/package.sh target/release "target/app-binary/anycomputer$([ $os != windows ] || echo .exe)" "$3"
+  scripts/package.sh target/release "$3"
 }
 
 sign_packages() { # <version> <name of the keys to sign with> <folder> <address>
@@ -110,60 +111,6 @@ for _ in $(seq 60); do
   sleep 0.5
 done
 
-echo "--- CLI"
-mkdir "$work/cli"
-if [ $os = windows ]; then
-  cli=$work/cli/anycomputer.exe
-  cp "$work/old/anycomputer-cli-windows-x86_64.exe" "$cli"
-else
-  cli=$work/cli/anycomputer
-  tar -xzf "$work"/old/anycomputer-cli-*.tar.gz -C "$work/cli"
-fi
-"$cli" --version | grep -F "$old"
-refused() { # <why>: `update` must not install what is offered
-  if "$cli" update 2> "$work/error"; then echo "installed a bad update: $1" >&2; exit 1; fi
-  cat "$work/error"
-  grep -q "isn't signed by anycomputer" "$work/error"
-  "$cli" --version | grep -F "$old"
-}
-# One signature of ours is not enough.
-for bad in signature post_quantum_signature missing; do
-  cp "$work/$bad.json" "$latest"
-  refused "$bad"
-done
-cp "$work/good.json" "$latest"
-# Neither is a package that was changed after signing.
-for cli_package in "$release"/change/anycomputer-cli-*; do
-  case $cli_package in *.minisig*) ;; *) break ;; esac
-done
-cp "$cli_package" "$work/good"
-echo >> "$cli_package"
-refused "changed package"
-cp "$work/good" "$cli_package"
-if [ $os = windows ]; then
-  "$cli" update | tee "$work/output"
-else
-  # Through a link, from another folder.
-  mkdir "$work/bin"
-  ln -s ../cli/anycomputer "$work/bin/anycomputer"
-  (cd / && "$work/bin/anycomputer" update) | tee "$work/output"
-  [ -L "$work/bin/anycomputer" ]
-fi
-grep -F "from $old to $change" "$work/output"
-grep -F "from $change to $new" "$work/output"
-"$cli" --version | grep -F "$new"
-"$cli" update | grep "latest version"
-# It doesn't go back to an older version, whether that is announced as one or not.
-cp "$release/$new_latest" "$work/new.json"
-cp "$release/change/$new_latest" "$release/$new_latest"
-"$cli" update | grep "latest version"
-jq '.version = "100.0.0"' "$work/new.json" > "$release/$new_latest"
-if "$cli" update 2> "$work/error"; then echo "installed a version under another name" >&2; exit 1; fi
-grep "is signed as .* $new, not .* 100.0.0" "$work/error"
-"$cli" --version | grep -F "$new"
-cp "$work/new.json" "$release/$new_latest"
-
-echo "--- App"
 user_path() { # Windows only
   { reg query 'HKCU\Environment' //v Path 2>/dev/null || true; } | tr -d '\r' | sed -n 's/^ *Path  *REG_[A-Z_]*  *//p' | sed 's/;$//'
 }
@@ -174,10 +121,12 @@ case $os in
     tar -xzf "$work/old/anycomputer-macos.app.tar.gz" -C "$work/app"
     app=$work/app/anycomputer.app/Contents/MacOS/anycomputer-app
     binary=$work/app/anycomputer.app/Contents/MacOS/anycomputer
+    package=anycomputer-macos.app.tar.gz
     data="$HOME/Library/Application Support/dev.anyuse.anycomputer" ;;
   linux)
     app=$work/app/anycomputer.AppImage
     binary=$app
+    package=anycomputer-linux-x86_64.AppImage
     cp "$work/old/anycomputer-linux-x86_64.AppImage" "$app"
     export XDG_DATA_HOME=$work/data
     data=$work/data/dev.anyuse.anycomputer ;;
@@ -186,14 +135,11 @@ case $os in
     "$work/old/anycomputer-windows-x86_64-setup.exe" //S
     app=$LOCALAPPDATA/anycomputer/anycomputer-app.exe
     binary=$LOCALAPPDATA/anycomputer/anycomputer.exe
+    package=anycomputer-windows-x86_64-setup.exe
     data=$APPDATA/dev.anyuse.anycomputer
     user_path | grep -F '\anycomputer'
     [ "$(user_path)" = "${path_before:+$path_before;}$(cygpath -w "$LOCALAPPDATA/anycomputer")" ] ;;
 esac
-"$binary" --version | grep -F "$old"
-# Only the app updates it.
-if "$binary" update 2> "$work/error"; then echo "the CLI replaced itself inside the app" >&2; exit 1; fi
-grep "part of the anycomputer app" "$work/error"
 "$binary" --version | grep -F "$old"
 
 mcp() { # <method> <params>; prints the reply, if the app answers
@@ -229,6 +175,19 @@ stop_app() {
   done
 }
 
+refuses() { # <version>: it stays what it is when it is offered something bad
+  "$app" > "$work/app.log" 2>&1 &
+  connect "$1"
+  for _ in $(seq 60); do
+    if grep -q "Failed" "$work/app.log"; then break; fi
+    sleep 1
+  done
+  grep "Installing" "$work/app.log"
+  grep "Failed.*sign" "$work/app.log"
+  connect "$1"
+  stop_app
+}
+
 # While an agent is active, the app finds the update but leaves it alone.
 "$app" > "$work/app.log" 2>&1 &
 connect "$old"
@@ -241,21 +200,17 @@ grep "Available.*automatic: true" "$work/app.log"
 if grep "Installing" "$work/app.log"; then echo "updated while an agent was active" >&2; exit 1; fi
 stop_app
 
-# It refuses a release with only one signature of ours, and stays what it is.
-for bad in signature post_quantum_signature; do
+# One signature of ours is not enough.
+for bad in signature post_quantum_signature missing; do
   cp "$work/$bad.json" "$latest"
-  "$app" > "$work/app.log" 2>&1 &
-  connect "$old"
-  for _ in $(seq 60); do
-    if grep -q "Failed" "$work/app.log"; then break; fi
-    sleep 1
-  done
-  grep "Installing" "$work/app.log"
-  grep "Failed.*sign" "$work/app.log"
-  connect "$old"
-  stop_app
+  refuses "$old"
 done
 cp "$work/good.json" "$latest"
+# Neither is a package that was changed after signing.
+cp "$release/change/$package" "$work/good"
+echo >> "$release/change/$package"
+refuses "$old"
+cp "$work/good" "$release/change/$package"
 
 # Once no agent is active, it becomes the new version, by way of the one that
 # changed the keys. Control was paused before, so it still is.
@@ -302,13 +257,34 @@ expect_paused "$work/new-server.log"
 connect "$new"
 echo "Started by the CLI."
 
+# It doesn't go back to an older version, whether that is announced as one or not.
+stop_app
+cp "$release/$new_latest" "$work/new.json"
+cp "$release/change/$new_latest" "$release/$new_latest"
+"$app" > "$work/app.log" 2>&1 &
+connect "$new"
+for _ in $(seq 60); do
+  if grep -q "UpToDate" "$work/app.log"; then break; fi
+  sleep 1
+done
+grep "UpToDate" "$work/app.log"
+stop_app
+jq '.version = "100.0.0"' "$work/new.json" > "$release/$new_latest"
+refuses "$new"
+grep "signed for version $new but .* 100.0.0" "$work/app.log"
+cp "$work/new.json" "$release/$new_latest"
+
 if [ $os = windows ]; then
   [ "$(user_path)" = "$path_before" ]
   "$binary" windows-path add
   user_path | grep -F '\anycomputer'
   # Somebody else's copy, such as the one in the extension for Claude Desktop.
-  (sleep 900 & echo $! > "$work/other-input"; wait) | "$cli" stdio > /dev/null 2>&1 &
+  mkdir "$work/cli"
+  cp "$binary" "$work/cli/anycomputer.exe"
+  (sleep 900 & echo $! > "$work/other-input"; wait) | "$work/cli/anycomputer.exe" stdio > /dev/null 2>&1 &
   other=$!
+  "$app" > "$work/app.log" 2>&1 &
+  connect "$new"
   # It also has to stop the app and the CLI that are running.
   "$LOCALAPPDATA/anycomputer/uninstall.exe" //S
   # It goes on in the background.

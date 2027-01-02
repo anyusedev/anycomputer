@@ -13,7 +13,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::write(out.join("actions.rs"), format!("&{actions:?}"))?;
     prost_build::Config::new()
         // These have a `Debug` of their own, in src/lib.rs.
-        .skip_debug(["anycomputer.v1.TypeText", "anycomputer.v1.Image"])
+        .skip_debug(["anycomputer.v1.TypeText", "anycomputer.v1.Image", "anycomputer.v1.Window"])
         .compile_fds(files)?;
     Ok(())
 }

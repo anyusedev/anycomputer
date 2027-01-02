@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Sign the packages in a folder with both update keys, and write the file next to
-# them that tells the app and `anycomputer update` about them.
+# them that tells the app about them.
 #
 #   scripts/sign-packages.sh <version> <folder> <address the packages will have>
 #
@@ -33,9 +33,6 @@ platforms=$(
   package anycomputer-linux-x86_64.AppImage linux-x86_64-appimage
   package anycomputer-linux-x86_64.deb linux-x86_64-deb
   package anycomputer-windows-x86_64-setup.exe windows-x86_64-nsis
-  package anycomputer-cli-macos.tar.gz cli-macos-aarch64 cli-macos-x86_64
-  package anycomputer-cli-linux-x86_64.tar.gz cli-linux-x86_64
-  package anycomputer-cli-windows-x86_64.exe cli-windows-x86_64
 )
 [ -n "$platforms" ] || { echo "There are no packages in $folder." >&2; exit 1; }
 signature() { sed -n 2p "$1" | tr -d '\r'; }

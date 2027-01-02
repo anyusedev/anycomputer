@@ -4,10 +4,12 @@
 
 use std::time::Duration;
 
+use anycomputer_protocol::v1::Window;
 use enigo::{Coordinate, Enigo, Key, Mouse, NewConError};
 use xcap::Monitor;
 
 use crate::Error;
+use crate::apps::App;
 use crate::input::input_err;
 
 #[cfg(target_os = "linux")]
@@ -25,12 +27,39 @@ pub(crate) use self::macos::MacOs as Current;
 pub(crate) use self::windows::Windows as Current;
 
 /// The permissions that a user grants an app, on systems that have them.
-#[derive(Debug, Clone, Copy, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct Permissions {
-    pub accessibility: bool,
-    /// What the system's settings call the accessibility permission.
+    /// To use the mouse and keyboard.
+    pub control: Control,
+    /// What the system's settings call the permission to control the computer.
     pub control_pane: &'static str,
+    /// Asking doesn't put this app in that list: the user has to add it.
+    pub control_by_hand: bool,
+    /// To take screenshots. macOS may only tell a process about a change after
+    /// it restarts.
     pub screen_recording: bool,
+}
+
+impl Permissions {
+    pub fn all_granted(&self) -> bool {
+        self.control == Control::On && self.screen_recording
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Control {
+    Off,
+    /// Only of the apps that the user chose.
+    SomeApps,
+    On,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Permission {
+    Control,
+    ScreenRecording,
 }
 
 /// Which permissions this process has; `None` if this system needs none.
@@ -38,10 +67,20 @@ pub fn permissions() -> Option<Permissions> {
     Current::permissions()
 }
 
-/// Ask the user for permission to capture the screen, where that is needed.
-/// Returns whether we have it.
-pub fn request_screen_recording() -> bool {
-    Current::request_screen_recording()
+/// Ask for a permission, and open the page of the system's settings where the
+/// user grants it. Does nothing if this system needs none.
+pub fn open_permission_settings(permission: Permission) -> std::io::Result<()> {
+    Current::open_permission_settings(permission)
+}
+
+/// Keeps the screen on while it exists, and so stops the system from locking by
+/// itself. The system also ends it when this process does, however that happens.
+pub struct ScreenOn(#[allow(dead_code)] Box<dyn Send + Sync>);
+
+/// Keep the screen on. Returns `None` if it can't, or on a system where we
+/// don't do that yet (Windows and Linux).
+pub fn keep_screen_on() -> Option<ScreenOn> {
+    Current::keep_screen_on().map(ScreenOn)
 }
 
 pub(crate) trait Os {
@@ -59,8 +98,13 @@ pub(crate) trait Os {
         None
     }
 
-    fn request_screen_recording() -> bool {
-        true
+    fn open_permission_settings(_permission: Permission) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    /// Keep the screen on until the result is dropped.
+    fn keep_screen_on() -> Option<Box<dyn Send + Sync>> {
+        None
     }
 
     /// Fail if apps can't see or control the screen at the moment.
@@ -83,9 +127,32 @@ pub(crate) trait Os {
         Ok(())
     }
 
+    /// How long ago someone last pressed a key on a keyboard, not counting what
+    /// this or another program types. `None` if the system doesn't tell.
+    fn since_typing() -> Option<Duration> {
+        None
+    }
+
     /// Fail if the system would drop keyboard input right now.
     fn check_keyboard_target() -> Result<(), Error> {
         Ok(())
+    }
+
+    /// The window in front, if that is known.
+    fn front_window() -> Option<Window> {
+        let windows = xcap::Window::all().ok()?;
+        let front = windows.iter().find(|w| w.is_focused().unwrap_or(false))?;
+        Some(Window { app: front.app_name().unwrap_or_default(), title: front.title().unwrap_or_default() })
+    }
+
+    /// The apps that can be opened by name; none if that doesn't work here.
+    fn apps() -> Vec<App> {
+        vec![]
+    }
+
+    /// Open one of these apps, or switch to it if it is running.
+    fn open_app(app: &App) -> Result<(), Error> {
+        Err(Error::Input(format!("can't open {:?} on this system", app.name)))
     }
 
     /// Physical pixels per logical one.

@@ -138,7 +138,7 @@ fn serve(conn: &RustConnection, window: Window, gc: Gcontext, state: &Mutex<Stat
             XEvent::MotionNotify(e) => {
                 let at = (e.event_x.into(), e.event_y.into());
                 let dragging = e.state.contains(KeyButMask::BUTTON1);
-                state.lock().unwrap().events.push(Event::Move { at, dragging });
+                state.lock().unwrap().events.push(Event::Move { at, by: None, dragging });
             }
             XEvent::KeyPress(e) => {
                 let (key, text) = keymap.look_up(&e);
@@ -271,4 +271,22 @@ impl Keymap {
         };
         (name.into(), text)
     }
+}
+
+/// Makes the test program an app instead, for the tests to open.
+pub const APP_FLAG: &str = "--app";
+
+/// An app with one empty window, for a few seconds.
+pub fn run_app(name: &str) {
+    let (conn, screen) = x11rb::connect(None).unwrap();
+    let screen = &conn.setup().roots[screen];
+    let window = conn.generate_id().unwrap();
+    let (class, root, aux) = (WindowClass::INPUT_OUTPUT, screen.root, CreateWindowAux::new());
+    conn.create_window(x11rb::COPY_DEPTH_FROM_PARENT, window, root, 0, 0, 200, 100, 0, class, 0, &aux).unwrap();
+    let class = format!("{name}\0{name}\0");
+    conn.change_property8(PropMode::REPLACE, window, AtomEnum::WM_CLASS, AtomEnum::STRING, class.as_bytes()).unwrap();
+    conn.change_property8(PropMode::REPLACE, window, AtomEnum::WM_NAME, AtomEnum::STRING, b"Hello \"you\"").unwrap();
+    conn.map_window(window).unwrap();
+    conn.sync().unwrap();
+    std::thread::sleep(Duration::from_secs(5));
 }

@@ -220,9 +220,18 @@ impl Input {
     pub async fn type_text(&self, text: String) -> Result<(), Error> {
         self.run(move |e, stop| {
             let text = text.replace("\r\n", "\n").replace('\r', "\n");
+            // A line break at the end usually submits the text.
+            let (text, submit) = match text.strip_suffix('\n') {
+                Some(text) if !text.is_empty() => (text, true),
+                _ => (text.as_str(), false),
+            };
             let chars: Vec<char> = text.chars().collect();
             for chunk in chars.chunks(Current::TYPE_AT_ONCE) {
                 type_chunk(e, chunk, stop)?;
+            }
+            if submit {
+                stop.sleep(SUBMIT_PAUSE)?;
+                type_chunk(e, &['\n'], stop)?;
             }
             Ok(())
         })
@@ -267,6 +276,10 @@ fn resolve(keys: &[Key]) -> Result<Vec<Key>, Error> {
 
 /// Pause after each chunk of text.
 const TYPE_PAUSE: Duration = Duration::from_millis(10);
+
+/// Pause before Return at the end of a text. Search fields and file dialogs look
+/// up what was typed, and some ignore Return until they have.
+const SUBMIT_PAUSE: Duration = Duration::from_millis(150);
 
 /// Wait as long as enigo wants between events.
 fn pace(events: u32, stop: &Stop) -> Result<(), Error> {
@@ -346,5 +359,10 @@ fn with_held(e: &mut Enigo, keys: &[Key], f: impl FnOnce(&mut Enigo) -> Result<(
 }
 
 pub(crate) fn input_err(e: enigo::InputError) -> Error {
-    Error::Input(e.to_string())
+    use enigo::InputError::{Mapping, Unmapping};
+    match e {
+        // These name the key, and failures go into the log.
+        Mapping(_) | Unmapping(_) => Error::Input("no free place on the keyboard for a character".into()),
+        e => Error::Input(e.to_string()),
+    }
 }

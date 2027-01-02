@@ -1,5 +1,6 @@
 //! On-screen indicator shown while an agent is in control: a colored frame
-//! around the controlled display plus a small "Agent in control" label.
+//! around the controlled display plus a small "Agent in control" label. The label
+//! also confirms a pause for a moment, such as by the hotkey.
 //!
 //! All windows are `resizable(true)` with min = max = their size: GTK
 //! ignores small sizes on non-resizable windows (it floors them at ~200px).
@@ -14,14 +15,16 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anycomputer_platform::{Controller, Event, Outcome};
+use anycomputer_platform::{Controller, Event, Outcome, PauseReason};
 use tauri::window::Color;
 use tauri::window::WindowBuilder;
-use tauri::{AppHandle, Manager, Monitor, WebviewUrl, WebviewWindowBuilder, Window};
+use tauri::{AppHandle, Emitter, Manager, Monitor, WebviewUrl, WebviewWindowBuilder, Window};
 
 /// Hide the indicator after this long without agent actions. Long enough to
 /// cover the model thinking between steps.
 const IDLE_AFTER: Duration = Duration::from_secs(20);
+/// How long the label says that agents are paused.
+const SAY_PAUSED: Duration = Duration::from_secs(4);
 const BAR: f64 = 5.0;
 const LABEL_W: f64 = 290.0;
 const LABEL_H: f64 = 28.0;
@@ -49,6 +52,8 @@ pub struct Indicator {
     controller: Arc<Controller>,
     /// When the last agent action ran; `None` while hidden.
     last_action: Mutex<Option<Instant>>,
+    /// Since when the label says that agents are paused, if it does.
+    said_paused: Mutex<Option<Instant>>,
 }
 
 /// Logical (x, y, w, h) of a part on the given monitor's work area (the
@@ -69,7 +74,7 @@ fn geometry(part: Part, monitor: &Monitor) -> (f64, f64, f64, f64) {
 
 impl Indicator {
     /// Create the (hidden) indicator windows. Call from `setup`.
-    pub fn new(app: &AppHandle, controller: Arc<Controller>) -> tauri::Result<Self> {
+    pub fn new(app: &AppHandle, controller: Arc<Controller>, hotkey_works: bool) -> tauri::Result<Self> {
         let monitor = app.primary_monitor()?;
         for (part, label) in PARTS {
             let geom = monitor.as_ref().map(|m| geometry(part, m));
@@ -87,7 +92,8 @@ impl Indicator {
                     .focusable(false)
                     .content_protected(true)
                     .background_color(COLOR)
-                    .visible(false);
+                    .visible(false)
+                    .initialization_script(format!("window.hotkeyWorks = {hotkey_works};"));
                 if let Some((x, y, w, h)) = geom {
                     b = b.position(x, y).inner_size(w, h).min_inner_size(w, h).max_inner_size(w, h);
                 }
@@ -115,17 +121,35 @@ impl Indicator {
             // Click-through is set in `show()`: on Linux it needs the native
             // window, which doesn't exist until the window is first shown.
         }
-        Ok(Self { app: app.clone(), controller, last_action: Mutex::new(None) })
+        Ok(Self { app: app.clone(), controller, last_action: Mutex::new(None), said_paused: Mutex::new(None) })
     }
 
     fn windows(&self) -> impl Iterator<Item = (Part, Window)> + '_ {
         PARTS.into_iter().filter_map(|(part, label)| Some((part, self.app.get_window(label)?)))
     }
 
-    fn show(&self) {
+    /// Whether an agent is using the computer.
+    pub fn in_control(&self) -> bool {
+        self.last_action.lock().unwrap().is_some()
+    }
+
+    /// Tell the window and the tray. Don't hold a lock here.
+    fn in_control_changed(&self) {
+        let _ = self.app.emit("in-control", self.in_control());
+        crate::update_tray(&self.app);
+    }
+
+    /// Show the label, with or without the frame.
+    fn show(&self, paused: bool) {
+        if let Some(label) = self.app.get_webview_window("indicator-label") {
+            let _ = label.eval(format!("say({paused})"));
+        }
         // Re-place every time: the display layout may have changed.
         let monitor = self.app.primary_monitor().ok().flatten();
         for (part, w) in self.windows() {
+            if paused && !matches!(part, Part::Label) {
+                continue;
+            }
             let _ = w.show();
             // Size after showing: some Linux setups ignore sizes set on a
             // window that has never been mapped.
@@ -158,24 +182,52 @@ impl Indicator {
                 }
                 let was_hidden = self.last_action.lock().unwrap().replace(Instant::now()).is_none();
                 if was_hidden {
-                    self.show();
+                    *self.said_paused.lock().unwrap() = None;
+                    self.show(false);
+                    self.in_control_changed();
                 }
             }
-            Event::Paused { .. } => {
-                *self.last_action.lock().unwrap() = None;
+            Event::Paused { reason, .. } => {
+                let was_in_control = self.last_action.lock().unwrap().take().is_some();
                 self.hide();
+                if was_in_control {
+                    self.in_control_changed();
+                }
+                if *reason == PauseReason::User {
+                    self.say_paused();
+                }
             }
+            Event::Resumed { .. } => self.stop_saying_paused(Duration::ZERO),
             _ => {}
+        }
+    }
+
+    /// Say for a moment that agents are paused, and how to resume, unless the
+    /// window is in front, which says so too.
+    pub fn say_paused(&self) {
+        let window = self.app.get_webview_window("main");
+        if !window.is_some_and(|w| w.is_focused().unwrap_or(false)) {
+            *self.said_paused.lock().unwrap() = Some(Instant::now());
+            self.show(true);
+        }
+    }
+
+    /// If it has done so for at least `after`.
+    fn stop_saying_paused(&self, after: Duration) {
+        if self.said_paused.lock().unwrap().take_if(|since| since.elapsed() >= after).is_some() {
+            self.hide();
         }
     }
 
     /// Hide once the agent has gone quiet. Call about once a second.
     pub fn tick(&self) {
+        self.stop_saying_paused(SAY_PAUSED);
         let mut last = self.last_action.lock().unwrap();
         if last.is_some_and(|t| t.elapsed() >= IDLE_AFTER) {
             *last = None;
             drop(last);
             self.hide();
+            self.in_control_changed();
         }
     }
 }

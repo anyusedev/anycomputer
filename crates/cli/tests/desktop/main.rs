@@ -24,6 +24,12 @@ mod tests;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(target_os = "linux")]
+    if let [flag, name] = &args[..]
+        && flag == probe::APP_FLAG
+    {
+        return probe::run_app(name);
+    }
     if !args.iter().any(|a| a == "--ignored" || a == "--include-ignored") {
         println!("desktop tests ignored: they move the pointer and type; pass --ignored to run them");
         return;

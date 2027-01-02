@@ -12,6 +12,7 @@
 //! Inside, `screen` and `input` hold what all systems share, and `os` what
 //! differs between macOS, Windows and Linux.
 
+mod apps;
 mod audit;
 mod controller;
 mod error;
@@ -24,5 +25,5 @@ mod screen;
 pub use controller::{Controller, Event, Outcome, PauseReason};
 pub(crate) use error::Error;
 pub use local::{ActionGuard, LocalComputer};
-pub use os::{Permissions, permissions, request_screen_recording};
+pub use os::{Control, Permission, Permissions, ScreenOn, keep_screen_on, open_permission_settings, permissions};
 pub use screen::{DisplaySelector, ScreenshotBounds};

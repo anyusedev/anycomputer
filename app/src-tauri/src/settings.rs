@@ -11,6 +11,8 @@ pub struct Settings {
     /// Whether agent control is paused. Only the person at the computer resumes
     /// it, so restarting the app must not.
     pub paused: bool,
+    /// Whether agent control pauses when the person moves the mouse.
+    pub pause_on_mouse_move: bool,
     /// Whether to install updates without being asked.
     pub auto_update: bool,
     /// Whether to keep the window hidden at the next start, as it was before an
@@ -24,7 +26,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { paused: false, auto_update: true, start_hidden: None, failed_update: None }
+        Self { paused: false, pause_on_mouse_move: true, auto_update: true, start_hidden: None, failed_update: None }
     }
 }
 

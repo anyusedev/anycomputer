@@ -4,12 +4,26 @@
 //! per app in System Settings > Privacy & Security, and tied to the app's
 //! code signature, so a re-signed build must be granted again.
 
-use std::ffi::{c_char, c_int};
+use std::ffi::{CStr, c_char, c_int};
 use std::sync::Once;
 
-use enigo::{Enigo, Key, NewConError, Settings};
+use anycomputer_protocol::v1::Window;
+use core_foundation::base::TCFType;
+use core_foundation::boolean::CFBoolean;
+use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
+use core_foundation::string::{CFString, CFStringRef};
+use enigo::{Enigo, Key, Mouse, NewConError, Settings};
+use objc2_core_foundation::CGPoint;
+use objc2_core_graphics::{
+    CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGEventType,
+    CGMouseButton,
+};
 
-use super::{Os, Permissions};
+use super::{Control, Os, Permission, Permissions};
+use crate::input::input_err;
+
+mod apps;
+mod front_window;
 
 pub(crate) struct MacOs;
 
@@ -24,17 +38,35 @@ impl Os for MacOs {
 
     fn permissions() -> Option<Permissions> {
         Some(Permissions {
-            accessibility: accessibility_granted(),
+            control: control(),
             control_pane: control_pane(),
+            control_by_hand: os_version() >= (27, 3),
             screen_recording: screen_recording_granted(),
         })
     }
 
-    /// Shows the system prompt (once per app; afterwards the user must use
-    /// System Settings).
-    fn request_screen_recording() -> bool {
-        // SAFETY: no preconditions.
-        unsafe { CGRequestScreenCaptureAccess() }
+    fn open_permission_settings(permission: Permission) -> std::io::Result<()> {
+        // Asking first puts this app in the list, so that the user only has to
+        // turn it on. Since macOS 27.3 that no longer works for control.
+        let anchor = match permission {
+            Permission::ScreenRecording => {
+                request_screen_recording();
+                "Privacy_ScreenCapture"
+            }
+            Permission::Control => {
+                request_control();
+                // On every version, whatever it calls the list. Since 27.3, the
+                // one called "Accessibility" is `Privacy_AccessibilityApps`.
+                "Privacy_Accessibility"
+            }
+        };
+        let url = format!("x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?{anchor}");
+        let status = std::process::Command::new("/usr/bin/open").arg(url).status()?;
+        if status.success() { Ok(()) } else { Err(std::io::Error::other(status.to_string())) }
+    }
+
+    fn keep_screen_on() -> Option<Box<dyn Send + Sync>> {
+        Some(Box::new(DisplayAssertion::new()?))
     }
 
     /// Without Screen Recording, macOS still "captures", but only the
@@ -47,13 +79,33 @@ impl Os for MacOs {
         // System Settings: a command-line tool is hard to add there by hand.
         static ASK: Once = Once::new();
         ASK.call_once(|| {
-            Self::request_screen_recording();
+            request_screen_recording();
         });
         Err(Error::Capture(missing_permission(
             "Screen Recording",
             "Screen & System Audio Recording",
             "restart anycomputer, or the app that started it",
         )))
+    }
+
+    fn apps() -> Vec<App> {
+        apps::apps()
+    }
+
+    fn open_app(app: &App) -> Result<(), Error> {
+        apps::open(app)
+    }
+
+    fn front_window() -> Option<Window> {
+        front_window::front_window()
+    }
+
+    fn since_typing() -> Option<Duration> {
+        const HID_SYSTEM_STATE: i32 = 1;
+        const KEY_DOWN: u32 = 10;
+        // SAFETY: a plain call. It is negative or huge if no key was pressed yet.
+        let seconds = unsafe { CGEventSourceSecondsSinceLastEventType(HID_SYSTEM_STATE, KEY_DOWN) };
+        Duration::try_from_secs_f64(seconds).ok()
     }
 
     fn check_input() -> Result<(), Error> {
@@ -66,6 +118,32 @@ impl Os for MacOs {
             return Error::Input(missing_permission(pane, pane, "retry"));
         }
         Error::Input(format!("cannot open input connection: {e}"))
+    }
+
+    /// enigo says in the event that the pointer moved the other way. The Dock
+    /// opens only if it moves towards the edge, and games and 3D programs go by
+    /// that direction too.
+    fn move_pointer(enigo: &mut Enigo, x: i32, y: i32) -> Result<(), Error> {
+        let (from_x, from_y) = enigo.location().map_err(input_err)?;
+        let held = |button| CGEventSource::button_state(CGEventSourceStateID::HIDSystemState, button);
+        let (kind, button) = if held(CGMouseButton::Left) {
+            (CGEventType::LeftMouseDragged, CGMouseButton::Left)
+        } else if held(CGMouseButton::Right) {
+            (CGEventType::RightMouseDragged, CGMouseButton::Right)
+        } else {
+            (CGEventType::MouseMoved, CGMouseButton::Left) // The button is ignored here.
+        };
+        let event = CGEvent::new_mouse_event(None, kind, CGPoint::new(x.into(), y.into()), button)
+            .ok_or_else(|| Error::Input("failed to create an event to move the pointer".into()))?;
+        for (field, distance) in
+            [(CGEventField::MouseEventDeltaX, x - from_x), (CGEventField::MouseEventDeltaY, y - from_y)]
+        {
+            CGEvent::set_integer_value_field(Some(&event), field, distance.into());
+        }
+        // Or macOS may merge several moves into one, which breaks drags.
+        CGEvent::set_flags(Some(&event), CGEventFlags::MaskNonCoalesced);
+        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+        Ok(())
     }
 
     /// On macOS, each press says whether it is a click, a double-click and so
@@ -90,12 +168,15 @@ impl Os for MacOs {
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
+    fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> bool;
+    static kAXTrustedCheckOptionPrompt: CFStringRef;
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGRequestScreenCaptureAccess() -> bool;
+    fn CGEventSourceSecondsSinceLastEventType(state: i32, event_type: u32) -> f64;
 }
 
 unsafe extern "C" {
@@ -106,11 +187,66 @@ unsafe extern "C" {
         new: *const c_void,
         new_len: usize,
     ) -> c_int;
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
 }
+
+/// `RTLD_DEFAULT`: look in everything this process has loaded.
+const ANYWHERE: *mut c_void = -2isize as *mut c_void;
 
 fn accessibility_granted() -> bool {
     // SAFETY: argument-less query with no preconditions.
     unsafe { AXIsProcessTrusted() }
+}
+
+/// Since macOS 27.3, the user can allow control of chosen apps only, and then
+/// `AXIsProcessTrusted` already says yes.
+fn control() -> Control {
+    if !accessibility_granted() {
+        return Control::Off;
+    }
+    match controls_all_apps() {
+        Some(false) => Control::SomeApps,
+        // Before 27.3 there is only all or nothing.
+        Some(true) | None => Control::On,
+    }
+}
+
+/// `None` before macOS 27.3, which doesn't know the question.
+fn controls_all_apps() -> Option<bool> {
+    let target = ax_constant(c"kAXTrustedCheckOptionTargetBundleIdentifier")?;
+    let all_apps = ax_constant(c"kAXTrustedCheckTargetAllApplications")?;
+    let options = CFDictionary::from_CFType_pairs(&[(target, all_apps)]);
+    // SAFETY: `options` is a valid dictionary for the duration of the call.
+    Some(unsafe { AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef()) })
+}
+
+/// A string constant that only newer versions of macOS have.
+fn ax_constant(name: &CStr) -> Option<CFString> {
+    // SAFETY: if there is a symbol with one of the names above, it is a
+    // `CFStringRef` that is never released.
+    unsafe {
+        let symbol = dlsym(ANYWHERE, name.as_ptr()).cast::<CFStringRef>();
+        let string = *symbol.as_ref()?;
+        (!string.is_null()).then(|| CFString::wrap_under_get_rule(string))
+    }
+}
+
+/// Up to macOS 27.2, shows the system prompt and puts this app in the list.
+fn request_control() {
+    // SAFETY: the constant is never released, and `options` is a valid
+    // dictionary for the duration of the call.
+    unsafe {
+        let prompt = CFString::wrap_under_get_rule(kAXTrustedCheckOptionPrompt);
+        let options = CFDictionary::from_CFType_pairs(&[(prompt, CFBoolean::true_value())]);
+        AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef());
+    }
+}
+
+/// Shows the system prompt (once per app; afterwards the user must use System
+/// Settings) and puts this app in the list.
+fn request_screen_recording() {
+    // SAFETY: no preconditions.
+    unsafe { CGRequestScreenCaptureAccess() };
 }
 
 fn screen_recording_granted() -> bool {
@@ -161,6 +297,49 @@ fn missing_permission(permission: &str, settings_pane: &str, then: &str) -> Stri
     )
 }
 
+// ---- keeping the screen on -------------------------------------------------
+
+#[link(name = "IOKit", kind = "framework")]
+unsafe extern "C" {
+    fn IOPMAssertionCreateWithName(kind: *const c_void, level: u32, name: *const c_void, id: *mut u32) -> i32;
+    fn IOPMAssertionRelease(id: u32) -> i32;
+}
+
+/// `kIOPMAssertionLevelOn`
+const ASSERTION_ON: u32 = 255;
+
+/// What `caffeinate -d` does. `pmset -g assertions` lists it.
+struct DisplayAssertion(u32);
+
+impl DisplayAssertion {
+    fn new() -> Option<Self> {
+        let kind = cf_string(c"PreventUserIdleDisplaySleep")?;
+        let name = cf_string(c"An agent is using this Mac")?;
+        let mut id = 0;
+        // SAFETY: both strings live until the call returns, and `id` is ours.
+        let status = unsafe { IOPMAssertionCreateWithName(kind.0, ASSERTION_ON, name.0, &mut id) };
+        if status != 0 {
+            tracing::warn!("can't keep the screen on: IOKit error {status:#x}");
+            return None;
+        }
+        Some(Self(id))
+    }
+}
+
+impl Drop for DisplayAssertion {
+    fn drop(&mut self) {
+        // SAFETY: the ID is from `new`, and released only here.
+        unsafe { IOPMAssertionRelease(self.0) };
+    }
+}
+
+fn cf_string(s: &CStr) -> Option<Owned> {
+    const UTF8: u32 = 0x0800_0100;
+    // SAFETY: `s` is NUL-terminated UTF-8, and a null allocator is the default one.
+    let string = unsafe { CFStringCreateWithCString(std::ptr::null(), s.as_ptr(), UTF8) };
+    (!string.is_null()).then(|| Owned(string))
+}
+
 // ---- keyboard layout -------------------------------------------------------
 //
 // enigo resolves `Key::Unicode` to a keycode with Text Input Source calls,
@@ -175,6 +354,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use crate::Error;
+use crate::apps::App;
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
@@ -202,6 +382,7 @@ unsafe extern "C" {
 unsafe extern "C" {
     fn CFDataGetBytePtr(data: *const c_void) -> *const u8;
     fn CFRelease(cf: *const c_void);
+    fn CFStringCreateWithCString(allocator: *const c_void, string: *const c_char, encoding: u32) -> *mut c_void;
 }
 
 const K_UC_KEY_ACTION_DISPLAY: u16 = 3;
@@ -214,7 +395,7 @@ struct Owned(*mut c_void);
 
 impl Drop for Owned {
     fn drop(&mut self) {
-        // SAFETY: we own one reference, from a TIS "Copy" function.
+        // SAFETY: we own one reference, from a "Copy" or "Create" function.
         unsafe { CFRelease(self.0) }
     }
 }
@@ -272,7 +453,9 @@ fn keycode_for_char(c: char) -> Result<(u16, bool), Error> {
     });
     match rx.recv_timeout(Duration::from_secs(2)) {
         Ok(Some(found)) => Ok(found),
-        Ok(None) => Err(Error::Input(format!("no key types {c:?} on the current keyboard layout"))),
+        Ok(None) => Err(Error::InvalidArgument(format!(
+            "no key types {c:?} on the current keyboard layout; type it as text instead"
+        ))),
         Err(_) => Err(Error::Input("the main thread did not answer a keyboard-layout lookup".into())),
     }
 }
@@ -293,6 +476,27 @@ mod tests {
         ] {
             assert_eq!(control_pane_on(parse_version(version)), pane, "macOS {version}");
         }
+    }
+
+    /// Partial control goes unnoticed if Apple renames these.
+    #[test]
+    fn knows_partial_control_since_27_3() {
+        assert_eq!(controls_all_apps().is_some(), os_version() >= (27, 3));
+    }
+
+    #[test]
+    fn keeps_the_screen_on_until_dropped() {
+        let listed = || {
+            let out = std::process::Command::new("pmset").args(["-g", "assertions"]).output().unwrap();
+            let pid = format!("pid {}(", std::process::id());
+            let out = String::from_utf8_lossy(&out.stdout).into_owned();
+            out.lines().any(|line| line.contains(&pid) && line.contains("PreventUserIdleDisplaySleep"))
+        };
+        assert!(!listed());
+        let on = MacOs::keep_screen_on().unwrap();
+        assert!(listed());
+        drop(on);
+        assert!(!listed());
     }
 
     #[test]
