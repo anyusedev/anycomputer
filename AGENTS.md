@@ -14,10 +14,9 @@ unless the user says otherwise for that one.
   - there are no merge conflicts, unresolved review comments or requested
     changes.
 
-The `presubmit` jobs are required checks in the `default` ruleset for `main`,
-and a branch must be up to date with `main` to merge, so GitHub's own
-auto-merge (squash) waits for them. Nobody can bypass it, admins included.
+`main` requires the `all-passed` job, which fails unless every other `presubmit`
+job has passed, and a branch must be up to date with `main` to merge. So GitHub's
+own auto-merge (squash) waits for them. Nobody can bypass it, admins included.
 
-A job you add or rename in `presubmit.yml` isn't required until that ruleset
-lists its new name. Check that job before merging, and ask the user to update
-the list. A renamed job blocks every merge until then.
+Add a new job to the `needs` of `all-passed`, which fails if one is missing.
+Don't rename `all-passed`: that would block every merge.
