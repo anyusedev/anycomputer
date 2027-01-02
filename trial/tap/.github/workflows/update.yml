@@ -1,0 +1,84 @@
+name: update
+
+# Moves the cask to the latest release of anycomputer. Nothing has to tell it
+# about a release, so the main repository needs no access to this one.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  # To not wait for the next hour.
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency: update
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: check
+        run: |
+          version=$(scripts/update.sh --check)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # GitHub turns off schedules after 60 days without a change to the
+      # repository. Turning it on again starts that over.
+      - name: Keep the schedule on
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/update.yml/enable"
+
+  update:
+    needs: check
+    if: needs.check.outputs.version != '' && github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+    # Only this environment has the key that may change main.
+    environment: update
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Update the cask
+        run: |
+          scripts/get-minisign.sh "$RUNNER_TEMP/minisign"
+          PATH=$RUNNER_TEMP/minisign:$PATH scripts/update.sh
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "anycomputer $VERSION"
+      - name: Install it
+        run: |
+          brew update --quiet
+          brew tap anyusedev/tap "$PWD"
+          brew style "$(brew --repository anyusedev/tap)/Casks"
+          brew install --cask anyusedev/tap/anycomputer
+          brew audit --cask anyusedev/tap/anycomputer
+          app=/Applications/anycomputer.app
+          [ "$(plutil -extract CFBundleShortVersionString raw $app/Contents/Info.plist)" = "$VERSION" ]
+          [[ "$(anycomputer --version)" == *" $VERSION" ]]
+          spctl --assess --type execute $app
+          # The team that signs anycomputer. Permissions on Macs depend on it.
+          codesign --verify --strict -R='anchor apple generic and certificate leaf[subject.OU] = EV27867DV2' $app
+          brew uninstall --cask anycomputer
+      - name: Push it
+        env:
+          PUSH_KEY: ${{ secrets.PUSH_KEY }}
+        run: |
+          key=$RUNNER_TEMP/push-key
+          (umask 077; printf '%s\n' "$PUSH_KEY" > "$key")
+          hosts=$RUNNER_TEMP/known_hosts
+          curl -sSf https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .' > "$hosts"
+          GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o UserKnownHostsFile=$hosts" \
+            git push "git@github.com:$GITHUB_REPOSITORY.git" HEAD:main
+          rm "$key"

@@ -1,0 +1,84 @@
+name: brew trial
+on:
+  push:
+    branches: [claude/project-thread-ip0sh7]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  trial:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: anycomputer-macos
+          path: built
+          run-id: 53304135315
+          github-token: ${{ github.token }}
+      - name: Made-up releases
+        run: |
+          ls -R built | head -20; sw_vers
+          trial/tap/scripts/get-minisign.sh "$RUNNER_TEMP/minisign"
+          echo "$RUNNER_TEMP/minisign" >> "$GITHUB_PATH"; PATH=$RUNNER_TEMP/minisign:$PATH
+          . trial/update-keys-lib.sh
+          mkdir keys sec srv; new_keys keys; unpack_secret "$(cat keys/secret.txt)" sec
+          app=$(find "$PWD/built" -name '*.app.tar.gz')
+          mkdir x; tar -xzf "$app" -C x; ls x x/anycomputer.app/Contents/MacOS
+          for v in 0.1.0 0.2.0 0.3.0; do
+            d=srv/releases/download/v$v; mkdir -p $d
+            plutil -replace CFBundleShortVersionString -string $v x/anycomputer.app/Contents/Info.plist
+            plutil -replace CFBundleVersion -string $v x/anycomputer.app/Contents/Info.plist
+            codesign --force --deep -s - x/anycomputer.app
+            COPYFILE_DISABLE=1 tar -czf $d/anycomputer-macos.app.tar.gz -C x anycomputer.app
+            for f in $d/*.gz; do sign sec $f $v; done
+          done
+          cp -r trial/tap "$RUNNER_TEMP/tap"; cd "$RUNNER_TEMP/tap"
+          cp "$GITHUB_WORKSPACE/keys/public.txt" scripts/update-keys.pub
+          sed -i '' 's#https://github.com/anyusedev/anycomputer/releases#http://127.0.0.1:8899/releases#' scripts/update.sh Casks/*.rb
+          git init -q -b main .; git config user.name t; git config user.email t@t; git add -A; git commit -qm x; cd ..; git clone -q --depth 1 "file://$PWD/tap" t2; rm -rf tap; mv t2 tap; cd tap; git config user.name t; git config user.email t@t
+          cd "$GITHUB_WORKSPACE"; nohup python3 trial/serve.py srv >/dev/null 2>&1 &
+          for _ in $(seq 60); do curl -s -o /dev/null http://127.0.0.1:8899/ && break; sleep 1; done
+      - name: By hand first, then Homebrew
+        timeout-minutes: 5
+        run: |
+          echo v0.1.0 > srv/latest; cd "$RUNNER_TEMP/tap"; scripts/update.sh; git commit -qam 0.1.0
+          brew update --quiet
+          brew tap anyusedev/tap "$PWD"
+          tar -xzf "$GITHUB_WORKSPACE/srv/releases/download/v0.1.0/anycomputer-macos.app.tar.gz" -C /Applications
+          touch /Applications/anycomputer.app/by-hand
+          open /Applications/anycomputer.app; sleep 6; pgrep -lf anycomputer-app
+          data="$HOME/Library/Application Support/dev.anyuse.anycomputer"; ls "$data"; shasum "$data/token"
+          osascript -e 'quit app id "dev.anyuse.anycomputer"'; sleep 2; pgrep -lf anycomputer-app || echo "app has quit"
+          echo "--- without --force"
+          brew install --cask anyusedev/tap/anycomputer || echo "refused: $?"
+          ls /Applications/anycomputer.app/by-hand; brew list --cask | grep anycomputer || echo "not installed by brew"
+          echo "--- with --force"
+          brew install --cask --force anyusedev/tap/anycomputer
+          [ ! -e /Applications/anycomputer.app/by-hand ]; ls -ld /Applications/anycomputer*
+          brew list --cask --versions anycomputer
+          xattr -p com.apple.quarantine /Applications/anycomputer.app
+          shasum "$data/token"
+          xattr -dr com.apple.quarantine /Applications/anycomputer.app
+          which anycomputer; ls -l "$(which anycomputer)"; anycomputer --version
+      - name: Upgrade
+        timeout-minutes: 4
+        run: |
+          echo v0.2.0 > srv/latest; cd "$RUNNER_TEMP/tap"; scripts/update.sh; git commit -qam 0.2.0
+          git -C "$(brew --repository anyusedev/tap)" pull -q
+          brew outdated --cask | grep anycomputer
+          brew upgrade --cask anycomputer
+          plutil -extract CFBundleShortVersionString raw /Applications/anycomputer.app/Contents/Info.plist
+          xattr -dr com.apple.quarantine /Applications/anycomputer.app; anycomputer --version
+          shasum "$HOME/Library/Application Support/dev.anyuse.anycomputer/token"
+      - name: With --force while an app installed by hand runs
+        timeout-minutes: 4
+        run: |
+          brew uninstall --cask anycomputer
+          tar -xzf srv/releases/download/v0.2.0/anycomputer-macos.app.tar.gz -C /Applications
+          open /Applications/anycomputer.app; sleep 6; pgrep -lf anycomputer-app
+          brew install --cask --force anyusedev/tap/anycomputer
+          sleep 2; pgrep -lf anycomputer-app || echo "not running"
