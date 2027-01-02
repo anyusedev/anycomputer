@@ -17,6 +17,8 @@
 #[cfg(target_os = "macos")]
 mod front_app;
 mod indicator;
+#[cfg(target_os = "macos")]
+mod own_window;
 mod permissions;
 mod settings;
 mod updates;
@@ -187,7 +189,7 @@ struct OwnWindowGuard {
 }
 
 impl ActionGuard for OwnWindowGuard {
-    fn check_pointer(&self, (x, y): (i32, i32)) -> Result<(), String> {
+    fn check_pointer(&self, (x, y): (i32, i32), clicks: u32) -> Result<(), String> {
         let Some(w) = self.app.get_webview_window("main") else { return Ok(()) };
         if !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false) {
             return Ok(());
@@ -197,6 +199,13 @@ impl ActionGuard for OwnWindowGuard {
             return Err("can't locate the anycomputer window, so pointer actions are refused while it is open".into());
         };
         if (left..right).contains(&x) && (top..bottom).contains(&y) {
+            // Of several clicks, the first may close what covers this window.
+            #[cfg(target_os = "macos")]
+            if clicks <= 1 && own_window::another_app_is_at(&self.app, (x, y)) {
+                return Ok(());
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = clicks;
             return Err("that point is on the anycomputer window, which agents may not operate".into());
         }
         Ok(())

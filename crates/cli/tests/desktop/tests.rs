@@ -743,12 +743,34 @@ fn app_drives_the_desktop(probe: &Probe) {
     // It keeps agents off its own window, wherever that opened. Scrolling is
     // harmless everywhere else.
     let (width, height) = agent.shot;
-    let on_app_window = (1..8).flat_map(|x| (1..6).map(move |y| json!([width * x / 8, height * y / 6]))).any(|at| {
-        let scroll = json!({"coordinate": at, "scroll_direction": "down", "scroll_amount": 1});
-        let result = agent.client.try_call("computer_scroll", scroll);
+    let mut refused = |tool: &str, at: (i32, i32)| {
+        let mut arguments = json!({"coordinate": [at.0, at.1]});
+        if tool == "computer_scroll" {
+            arguments["scroll_direction"] = json!("down");
+            arguments["scroll_amount"] = json!(1);
+        }
+        let result = agent.client.try_call(tool, arguments);
         result.is_error() && result.text().contains("anycomputer window")
-    });
-    assert!(on_app_window, "no point on the screen was refused as the app's own window");
+    };
+    let on_app_window = (1..8)
+        .flat_map(|x| (1..6).map(move |y| (width * x / 8, height * y / 6)))
+        .find(|at| refused("computer_scroll", *at))
+        .expect("a point on the screen that is refused as the app's own window");
+
+    // Where another window covers it, a click goes to that one. But the first of
+    // two clicks could close it.
+    #[cfg(target_os = "macos")]
+    {
+        let (screen, shot) = (probe.screen, (width, height));
+        let point = (on_app_window.0 * screen.0 / shot.0, on_app_window.1 * screen.1 / shot.1);
+        let covering = probe.cover(point);
+        assert!(!refused("computer_left_click", on_app_window), "a click on the window in front was refused");
+        assert!(refused("computer_double_click", on_app_window), "a double-click could reach the app's window");
+        drop(covering);
+        assert!(refused("computer_left_click", on_app_window), "a click on the app's window went through");
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = on_app_window;
 
     // The pause hotkey works from any app, and agents can't undo it.
     probe.focus();
