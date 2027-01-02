@@ -25,5 +25,5 @@ mod screen;
 pub use controller::{Controller, Event, Outcome, PauseReason};
 pub(crate) use error::Error;
 pub use local::{ActionGuard, LocalComputer};
-pub use os::{Permissions, permissions, request_screen_recording};
+pub use os::{Control, Permission, Permissions, open_permission_settings, permissions};
 pub use screen::{DisplaySelector, ScreenshotBounds};

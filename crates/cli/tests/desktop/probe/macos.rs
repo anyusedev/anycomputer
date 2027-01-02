@@ -172,6 +172,22 @@ impl Probe {
         self.events.lock().unwrap().clear();
     }
 
+    /// Put the middle of the window over this point of the screen, in logical
+    /// coordinates, until the returned value is dropped.
+    pub fn cover(&self, (x, y): (i32, i32)) -> Covering {
+        let before = with_ui(|ui, _| {
+            let frame = ui.window.frame();
+            let middle = NSPoint::new(
+                f64::from(x) - frame.size.width / 2.0,
+                f64::from(self.screen.1 - y) - frame.size.height / 2.0,
+            );
+            ui.window.setFrameOrigin(middle);
+            ui.window.orderFrontRegardless();
+            frame.origin
+        });
+        Covering(before)
+    }
+
     pub fn events(&self) -> Vec<Event> {
         self.events.lock().unwrap().clone()
     }
@@ -190,6 +206,15 @@ impl Probe {
     /// Move the pointer without the server's knowledge, as a person would.
     pub fn move_pointer(&self, (x, y): (i32, i32)) {
         assert_eq!(CGWarpMouseCursorPosition(CGPoint::new(x.into(), y.into())), CGError::Success);
+    }
+}
+
+/// The window is somewhere else meanwhile.
+pub struct Covering(NSPoint);
+
+impl Drop for Covering {
+    fn drop(&mut self) {
+        with_ui(|ui, _| ui.window.setFrameOrigin(self.0));
     }
 }
 

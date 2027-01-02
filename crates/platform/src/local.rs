@@ -39,8 +39,9 @@ const MAX_TITLE: usize = 100;
 /// Lets the embedding app veto actions, e.g. so an agent can't operate the
 /// app's own window (and with it the pause button or the token).
 pub trait ActionGuard: Send + Sync {
-    /// Called with the global logical point a pointer action will hit.
-    fn check_pointer(&self, _point: (i32, i32)) -> Result<(), String> {
+    /// Called with the global logical point a pointer action will hit, and how
+    /// many clicks it makes there in a row.
+    fn check_pointer(&self, _point: (i32, i32), _clicks: u32) -> Result<(), String> {
         Ok(())
     }
     /// Called before keys are pressed or text is typed.
@@ -88,10 +89,10 @@ impl LocalComputer {
         self.input.close();
     }
 
-    fn guard_pointer(&self, point: (i32, i32)) -> Result<(), Error> {
+    fn guard_pointer(&self, point: (i32, i32), clicks: u32) -> Result<(), Error> {
         Current::check_pointer_target(point)?;
         match &self.guard {
-            Some(g) => g.check_pointer(point).map_err(Error::Refused),
+            Some(g) => g.check_pointer(point, clicks).map_err(Error::Refused),
             None => Ok(()),
         }
     }
@@ -106,14 +107,16 @@ impl LocalComputer {
 
     /// Resolve where a pointer action will land (a screenshot coordinate, or
     /// the current pointer), check it with the guard, and move there.
-    async fn aim(&self, at: Option<Point>) -> Result<(), Error> {
+    async fn aim(&self, at: Option<Point>, clicks: u32) -> Result<(), Error> {
         let target = match at {
             Some(Point { x, y }) => self.screen.map()?.to_logical(x, y)?,
             None => self.input.location().await?,
         };
-        self.guard_pointer(target)?;
+        self.guard_pointer(target, clicks)?;
         if at.is_some() {
             self.move_to(target).await?;
+            // Moving takes a moment, in which a window there may have closed.
+            self.guard_pointer(target, clicks)?;
         }
         Ok(())
     }
@@ -132,7 +135,7 @@ impl LocalComputer {
     }
 
     async fn left_button(&self, direction: Direction, at: Option<Point>) -> Result<Outcome, Error> {
-        self.aim(at).await?;
+        self.aim(at, 1).await?;
         self.input.button(enigo::Button::Left, direction).await?;
         self.sync_pointer().await;
         Ok(Outcome::Done(Done::default()))
@@ -190,7 +193,7 @@ impl LocalComputer {
             Action::Click(click) => {
                 let button = mouse_button(click.button())?;
                 let modifiers = parse_modifiers(&click.modifiers)?;
-                self.aim(click.at).await?;
+                self.aim(click.at, click.count).await?;
                 self.input.click(button, click.count, modifiers).await?;
                 self.sync_pointer().await;
             }
@@ -207,8 +210,8 @@ impl LocalComputer {
                     None => self.input.location().await?,
                 };
                 let to = map.to_logical(to.x, to.y)?;
-                self.guard_pointer(from)?;
-                self.guard_pointer(to)?;
+                self.guard_pointer(from, 1)?;
+                self.guard_pointer(to, 1)?;
                 self.input.drag(from, to).await?;
                 self.controller.pointer_moved(to);
             }
@@ -217,7 +220,7 @@ impl LocalComputer {
             Action::Scroll(scroll) => {
                 let (amount, axis) = wheel(scroll.direction(), scroll.amount)?;
                 let modifiers = parse_modifiers(&scroll.modifiers)?;
-                self.aim(scroll.at).await?;
+                self.aim(scroll.at, 1).await?;
                 self.input.scroll(amount, axis, modifiers).await?;
             }
             Action::TypeText(TypeText { text }) => {

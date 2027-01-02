@@ -90,13 +90,48 @@ function render() {
   err.hidden = problems.length === 0;
   err.textContent = problems.join(" ");
 
+  renderPermissions();
+}
+
+function permissionState(id, kind, text) {
+  $(id).className = `perm-state ${kind}`;
+  $(id).textContent = text;
+}
+
+function renderPermissions() {
   const perms = state.permissions;
-  $("permissions").hidden = !perms || (perms.accessibility && perms.screen_recording);
-  if (perms) {
-    $("perm-screen").classList.toggle("ok", perms.screen_recording);
-    $("perm-ax").classList.toggle("ok", perms.accessibility);
-    $("perm-ax-name").textContent = perms.control_pane;
-  }
+  $("permissions").hidden = !perms;
+  if (!perms) return;
+  const restart = perms.restart_needed;
+
+  if (perms.screen_recording) permissionState("perm-screen", "on", "On");
+  else if (restart) permissionState("perm-screen", "partly", "Restart");
+  else permissionState("perm-screen", "off", "Off");
+  $("open-screen").hidden = perms.screen_recording || restart;
+  $("restart").hidden = !restart;
+
+  const control = { on: ["on", "On"], some_apps: ["partly", "Some apps"], off: ["off", "Off"] }[perms.control];
+  permissionState("perm-control", ...control);
+  $("perm-control-name").textContent = perms.control_pane;
+  $("open-control").hidden = perms.control === "on";
+
+  // Each step names its list, as people mix them up. An entry from a build with
+  // another signature looks on there, but macOS still refuses this one.
+  const again = "Already on there? Remove it with − and add it again with +.";
+  const screenList = "In the Screen & System Audio Recording list";
+  const controlList = `In the ${perms.control_pane} list`;
+  let help = "";
+  if (restart) help = "Allowed. It works once anycomputer restarts.";
+  else if (!perms.screen_recording) help = `${screenList}, turn on anycomputer. ${again}`;
+  $("perm-screen-help").textContent = help;
+
+  help = "";
+  if (perms.control === "some_apps")
+    help = `anycomputer may not work if it can control only some apps. ${controlList}, turn on Control Your Entire Mac and All Apps for it.`;
+  else if (perms.control === "off" && perms.control_by_hand)
+    help = `${controlList}, add anycomputer with + and choose Override System Protections. ${again}`;
+  else if (perms.control === "off") help = `${controlList}, turn on anycomputer. ${again}`;
+  $("perm-control-help").textContent = help;
 }
 
 function time(ms) {
@@ -166,10 +201,19 @@ $("reveal").addEventListener("click", () => {
 });
 $("copy-token").addEventListener("click", (e) => copy(state.token, e.target));
 $("copy-snippet").addEventListener("click", (e) => copy(snippet(tab, true), e.target));
-$("req-screen").addEventListener("click", async () => {
-  await invoke("request_screen_recording");
-  await refresh();
-});
+async function permissionAction(command, args) {
+  const error = $("perm-error");
+  error.textContent = "";
+  await invoke(command, args).catch((e) => (error.textContent = e));
+  error.hidden = !error.textContent;
+}
+$("open-screen").addEventListener("click", () =>
+  permissionAction("open_permission_settings", { permission: "screen_recording" }),
+);
+$("open-control").addEventListener("click", () =>
+  permissionAction("open_permission_settings", { permission: "control" }),
+);
+$("restart").addEventListener("click", () => permissionAction("restart"));
 document.querySelectorAll(".tabs button").forEach((b) =>
   b.addEventListener("click", () => {
     tab = b.dataset.tab;
@@ -193,6 +237,11 @@ listen("update", ({ payload }) => {
   if (!state) return;
   state.update = payload;
   renderUpdate();
+});
+listen("permissions", ({ payload }) => {
+  if (!state) return;
+  state.permissions = payload;
+  renderPermissions();
 });
 listen("server-error", refresh);
 window.addEventListener("focus", refresh);
