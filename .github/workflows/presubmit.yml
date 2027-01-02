@@ -223,6 +223,50 @@ jobs:
           name: anycomputer-windows
           path: dist/*
 
+  # The extension for Claude Desktop, which has the CLI for macOS and Windows.
+  mcpb:
+    needs: [macos, windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: anycomputer-{macos,windows}
+          path: built
+          merge-multiple: true
+      - name: Package
+        run: |
+          tar -xzf built/anycomputer-cli-macos.tar.gz -C built
+          unzip -q built/anycomputer-cli-windows-x86_64.zip -d built
+          scripts/package-mcpb.sh built/anycomputer built/anycomputer.exe dist/anycomputer.mcpb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anycomputer-mcpb
+          path: dist/*
+
+  mcpb-test:
+    needs: mcpb
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: anycomputer-mcpb
+          path: dist
+      - run: |
+          npm install --no-audit --no-fund --prefix mcpb-tools @anthropic-ai/mcpb@2.1.2
+          node scripts/test-mcpb.mjs mcpb-tools dist/anycomputer.mcpb
+
   # An old version of the app and the CLI updates itself to a new one.
   update:
     strategy:

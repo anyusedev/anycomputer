@@ -5,6 +5,7 @@
 //! code signature, so a re-signed build must be granted again.
 
 use std::ffi::{c_char, c_int};
+use std::sync::Once;
 
 use enigo::{Enigo, Key, NewConError, Settings};
 
@@ -42,10 +43,16 @@ impl Os for MacOs {
         if screen_recording_granted() {
             return Ok(());
         }
+        // Have macOS ask the user, which also puts this program in the list in
+        // System Settings: a command-line tool is hard to add there by hand.
+        static ASK: Once = Once::new();
+        ASK.call_once(|| {
+            Self::request_screen_recording();
+        });
         Err(Error::Capture(missing_permission(
             "Screen Recording",
             "Screen & System Audio Recording",
-            "restart this app",
+            "restart anycomputer, or the app that started it",
         )))
     }
 
@@ -149,8 +156,8 @@ fn parse_version(version: &str) -> (u32, u32) {
 /// Error text for a missing permission, phrased for the model to relay.
 fn missing_permission(permission: &str, settings_pane: &str, then: &str) -> String {
     format!(
-        "this app lacks the macOS {permission} permission; ask the user to allow it in System Settings > \
-         Privacy & Security > {settings_pane}, then {then}"
+        "anycomputer lacks the macOS {permission} permission; ask the user to allow anycomputer (or the terminal that \
+         it was started in) in System Settings > Privacy & Security > {settings_pane}, then {then}"
     )
 }
 

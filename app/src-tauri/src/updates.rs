@@ -146,12 +146,15 @@ impl Updates {
         if self.status() == Status::Off {
             return;
         }
+        // Agents can only connect from about now on, so count being idle from
+        // here. Starting the app can take longer than `IDLE` in a test.
+        let started = Instant::now();
         // The person asked to install what was found.
         let mut asked = false;
         loop {
             self.set_status(Status::Checking);
             let status = match self.check().await {
-                Ok(Some(update)) => match self.install_when_idle(update, &mut asked).await {
+                Ok(Some(update)) => match self.install_when_idle(update, started, &mut asked).await {
                     // It has waited long, so look whether there is a newer one.
                     Ok(()) => continue,
                     Err(e) => Status::Failed { message: format!("{e:#}") },
@@ -197,7 +200,7 @@ impl Updates {
 
     /// Returns `Ok` if the update couldn't be installed for so long that there
     /// may be a newer one by now.
-    async fn install_when_idle(&self, update: Update, asked: &mut bool) -> anyhow::Result<()> {
+    async fn install_when_idle(&self, update: Update, started: Instant, asked: &mut bool) -> anyhow::Result<()> {
         let version = update.version.clone();
         let found = Instant::now();
         let needs_password = needs_password();
@@ -209,7 +212,7 @@ impl Updates {
             self.set_status(Status::Available { version: version.clone(), automatic, failed });
             *asked |= self.clicked.swap(false, Ordering::SeqCst);
             let idle = if *asked { Duration::ZERO } else { IDLE };
-            if (*asked || automatic) && self.controller.is_idle(idle) {
+            if (*asked || automatic) && started.elapsed() >= idle && self.controller.is_idle(idle) {
                 self.set_status(Status::Installing { version: version.clone() });
                 let package = match &package {
                     Some(package) => package,
