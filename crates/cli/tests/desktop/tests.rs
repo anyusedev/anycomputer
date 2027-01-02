@@ -570,6 +570,15 @@ fn cancelling_a_call_stops_it(probe: &Probe) {
     probe.focus();
     agent.call("computer_left_click", json!({}));
     expect(probe, buttons, vec![Some((Button::Left, 1, NONE)), None]);
+
+    // But a person who moves the pointer while it holds a key still takes over.
+    agent.client.start_call("computer_hold_key", json!({"text": "shift", "duration": 10}));
+    expect(probe, shift_changes, vec![true]);
+    let moved_to = (probe.origin.0 + 150, probe.origin.1 + 90);
+    probe.move_pointer(moved_to);
+    wait_for(ARRIVAL, || (probe.pointer() == moved_to).then_some(())).expect("the pointer to move");
+    agent.client.cancel_call();
+    agent.client.call_err("computer_left_click", json!({}));
 }
 
 /// On X11, typing a character that no key types means changing the keyboard
