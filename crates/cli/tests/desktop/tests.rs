@@ -662,7 +662,8 @@ fn resume_and_ignore_the_mouse(shot: (i32, i32)) {
         assert!(Command::new("screencapture").arg("-x").arg(&file).status().unwrap().success());
         image::open(file).unwrap().into_rgba8()
     };
-    let (x, y) = wait_for(ARRIVAL, || {
+    // A debug build takes up to 2 seconds for each look at the screen.
+    let (x, y) = wait_for(Duration::from_secs(30), || {
         let screen = screen();
         let (left, right, top, bottom) = yellow_notice(&screen)?;
         // Where the button is in the notice, as a part of the whole screen.
