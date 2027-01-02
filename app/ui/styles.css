@@ -31,6 +31,9 @@ button.link { border: none; background: none; color: var(--accent); padding: 0 4
 .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; margin-bottom: 12px; }
 .banner { padding: 10px 12px; border-radius: 8px; margin-bottom: 12px; }
 .banner.error { background: #fee2e2; color: #7f1d1d; }
+.banner.notice { position: sticky; top: 0; background: #fef3c7; color: #78350f; }
+.banner p { margin: 0 0 8px; font-weight: 600; }
+.problem { color: var(--warn); }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; margin: 0 0 12px; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; word-break: break-all; }

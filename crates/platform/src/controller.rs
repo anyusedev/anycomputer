@@ -1,8 +1,8 @@
 //! The safety layer: pause/resume, human-takeover detection, and an audit
 //! stream of every action for the UI and logs.
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -40,13 +40,18 @@ pub enum PauseReason {
 }
 
 pub struct Controller {
-    paused: AtomicBool,
-    takeover_detection: AtomicBool,
-    /// Where we last put the pointer, in global logical coordinates.
-    expected_pointer: Mutex<Option<(i32, i32)>>,
+    control: Mutex<Control>,
     next_id: AtomicU64,
     events: broadcast::Sender<Event>,
     activity: Mutex<Activity>,
+}
+
+struct Control {
+    /// Why agent control is paused, if it is.
+    paused: Option<PauseReason>,
+    takeover_detection: bool,
+    /// Where we last put the pointer, in global logical coordinates.
+    expected_pointer: Option<(i32, i32)>,
 }
 
 /// What agents are doing, for a restart that must not interrupt them.
@@ -73,9 +78,7 @@ impl Controller {
     pub fn new(takeover_detection: bool) -> Self {
         let (events, _) = broadcast::channel(256);
         Self {
-            paused: AtomicBool::new(false),
-            takeover_detection: AtomicBool::new(takeover_detection),
-            expected_pointer: Mutex::new(None),
+            control: Mutex::new(Control { paused: None, takeover_detection, expected_pointer: None }),
             next_id: AtomicU64::new(1),
             events,
             activity: Mutex::new(Activity { running: 0, idle_since: Instant::now(), held: None }),
@@ -116,8 +119,15 @@ impl Controller {
     }
 
     /// Whether to pause when a person moves the pointer between actions.
+    /// Turning it off also ends a pause that it caused.
     pub fn set_takeover_detection(&self, on: bool) {
-        self.takeover_detection.store(on, Ordering::SeqCst);
+        let mut control = self.control.lock().unwrap();
+        control.takeover_detection = on;
+        // The person has been using the pointer to change this.
+        control.expected_pointer = None;
+        if !on && control.paused == Some(PauseReason::Takeover) {
+            self.end_pause(control);
+        }
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
@@ -125,20 +135,36 @@ impl Controller {
     }
 
     pub fn is_paused(&self) -> bool {
-        self.paused.load(Ordering::SeqCst)
+        self.pause_reason().is_some()
     }
 
+    /// Why agent control is paused, if it is.
+    pub fn pause_reason(&self) -> Option<PauseReason> {
+        self.control.lock().unwrap().paused
+    }
+
+    /// If control is paused already, a pause by the user replaces one by a
+    /// takeover, but not the other way round.
     pub fn pause(&self, reason: PauseReason) {
-        if !self.paused.swap(true, Ordering::SeqCst) {
+        self.start_pause(&mut self.control.lock().unwrap(), reason);
+    }
+
+    fn start_pause(&self, control: &mut Control, reason: PauseReason) {
+        if control.paused.is_none() || (control.paused, reason) == (Some(PauseReason::Takeover), PauseReason::User) {
+            control.paused = Some(reason);
             tracing::warn!(?reason, "agent control paused");
             let _ = self.events.send(Event::Paused { at_ms: now_ms(), reason });
         }
     }
 
     pub fn resume(&self) {
+        self.end_pause(self.control.lock().unwrap());
+    }
+
+    fn end_pause(&self, mut control: MutexGuard<'_, Control>) {
         // Forget the old pointer position: the human has been using it.
-        self.forget_pointer();
-        if self.paused.swap(false, Ordering::SeqCst) {
+        control.expected_pointer = None;
+        if control.paused.take().is_some() {
             tracing::info!("agent control resumed");
             let _ = self.events.send(Event::Resumed { at_ms: now_ms() });
         }
@@ -147,29 +173,29 @@ impl Controller {
     /// Check an action may run. `pointer` is the current pointer position,
     /// used to notice a human taking over between agent actions.
     pub(crate) fn admit(&self, pointer: Option<(i32, i32)>) -> Result<(), Error> {
-        if self.is_paused() {
-            return Err(Error::Paused);
+        let mut control = self.control.lock().unwrap();
+        if control.paused.is_none()
+            && control.takeover_detection
+            && let (Some((ex, ey)), Some((px, py))) = (control.expected_pointer, pointer)
+            && ((ex - px).abs() > TAKEOVER_TOLERANCE || (ey - py).abs() > TAKEOVER_TOLERANCE)
+        {
+            self.start_pause(&mut control, PauseReason::Takeover);
         }
-        if self.takeover_detection.load(Ordering::SeqCst) {
-            let expected = *self.expected_pointer.lock().unwrap();
-            if let (Some((ex, ey)), Some((px, py))) = (expected, pointer)
-                && ((ex - px).abs() > TAKEOVER_TOLERANCE || (ey - py).abs() > TAKEOVER_TOLERANCE)
-            {
-                self.pause(PauseReason::Takeover);
-                return Err(Error::Takeover);
-            }
+        match control.paused {
+            None => Ok(()),
+            Some(PauseReason::User) => Err(Error::Paused),
+            Some(PauseReason::Takeover) => Err(Error::Takeover),
         }
-        Ok(())
     }
 
     /// Record where an action left the pointer.
     pub(crate) fn pointer_moved(&self, pos: (i32, i32)) {
-        *self.expected_pointer.lock().unwrap() = Some(pos);
+        self.control.lock().unwrap().expected_pointer = Some(pos);
     }
 
     /// Accept wherever the pointer is when the next action starts.
     pub(crate) fn forget_pointer(&self) {
-        *self.expected_pointer.lock().unwrap() = None;
+        self.control.lock().unwrap().expected_pointer = None;
     }
 
     pub(crate) fn record(&self, action: &'static str, detail: String, outcome: Outcome) {
@@ -206,7 +232,8 @@ mod tests {
         c.pointer_moved((100, 100));
         c.admit(Some((101, 99))).unwrap();
         assert!(matches!(c.admit(Some((400, 300))), Err(Error::Takeover)));
-        assert!(c.is_paused());
+        // The agent keeps hearing why, not only the first time.
+        assert!(matches!(c.admit(Some((400, 300))), Err(Error::Takeover)));
         c.resume();
         // After resume the old position is forgotten.
         c.admit(Some((400, 300))).unwrap();
@@ -230,7 +257,28 @@ mod tests {
         let c = Controller::new(false);
         c.pointer_moved((0, 0));
         c.admit(Some((500, 500))).unwrap();
+        // The person moved the pointer to turn it on, which is no takeover.
         c.set_takeover_detection(true);
-        assert!(matches!(c.admit(Some((500, 500))), Err(Error::Takeover)));
+        c.admit(Some((500, 500))).unwrap();
+        c.pointer_moved((500, 500));
+        assert!(matches!(c.admit(Some((0, 0))), Err(Error::Takeover)));
+    }
+
+    #[test]
+    fn turning_takeover_detection_off_resumes_only_after_a_takeover() {
+        let c = Controller::new(true);
+        c.pointer_moved((0, 0));
+        c.admit(Some((500, 500))).unwrap_err();
+        c.set_takeover_detection(false);
+        c.admit(Some((500, 500))).unwrap();
+
+        c.set_takeover_detection(true);
+        c.pointer_moved((0, 0));
+        c.admit(Some((500, 500))).unwrap_err();
+        c.pause(PauseReason::User);
+        c.set_takeover_detection(false);
+        assert!(matches!(c.admit(None), Err(Error::Paused)));
+        c.pause(PauseReason::Takeover);
+        assert_eq!(c.pause_reason(), Some(PauseReason::User));
     }
 }

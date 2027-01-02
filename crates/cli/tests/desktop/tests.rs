@@ -641,12 +641,14 @@ fn app_drives_the_desktop(probe: &Probe) {
     let settings = data.join("dev.anyuse.anycomputer/settings.json");
     let settings_before = std::fs::read(&settings).ok();
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
-    std::fs::write(&settings, r#"{"pause_on_mouse_move": false}"#).unwrap();
-    let server = Command::new(app).env("XDG_DATA_HOME", &data).stdin(Stdio::null()).spawn().unwrap();
-    wait_for(Duration::from_secs(30), || post(PORT, None, None, "{}").ok()).expect("the app to start its server");
-    let token = std::fs::read_to_string(data.join("dev.anyuse.anycomputer/token")).unwrap();
-
-    let mut agent = Agent::new(probe, Client::http(PORT, token.trim(), server));
+    let start = |with: &str| {
+        std::fs::write(&settings, with).unwrap();
+        let server = Command::new(&app).env("XDG_DATA_HOME", &data).stdin(Stdio::null()).spawn().unwrap();
+        wait_for(Duration::from_secs(30), || post(PORT, None, None, "{}").ok()).expect("the app to start its server");
+        let token = std::fs::read_to_string(data.join("dev.anyuse.anycomputer/token")).unwrap();
+        Agent::new(probe, Client::http(PORT, token.trim(), server))
+    };
+    let mut agent = start(r#"{"pause_on_mouse_move": false}"#);
     click_and_type(&mut agent);
     let moved_to = (probe.origin.0 + 150, probe.origin.1 + 90);
     probe.move_pointer(moved_to);
@@ -678,6 +680,16 @@ fn app_drives_the_desktop(probe: &Probe) {
     // It cleans up when it is asked to stop.
     agent.client.stop(Stop::Terminate);
     let saved = std::fs::read_to_string(&settings).unwrap();
+
+    // Without that setting, moving the mouse does pause it.
+    let mut agent = start("{}");
+    click_and_type(&mut agent);
+    probe.move_pointer(moved_to);
+    wait_for(ARRIVAL, || (probe.pointer() == moved_to).then_some(())).expect("the pointer to move");
+    let reason = agent.client.call_err("computer_screenshot", json!({}));
+    assert!(reason.contains("moved the mouse"), "{reason}");
+    agent.client.stop(Stop::Terminate);
+
     match settings_before {
         Some(before) => std::fs::write(&settings, before).unwrap(),
         None => std::fs::remove_file(&settings).unwrap(),

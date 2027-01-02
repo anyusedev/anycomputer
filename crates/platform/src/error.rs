@@ -14,7 +14,7 @@ pub enum Error {
     Paused,
     #[error(
         "the user moved the mouse, so agent control was paused; {RESUME}. If they only moved it to approve \
-        an action, they can turn off \"Pause when I move the mouse\" in the app's window"
+        an action, they can choose \"Resume, and don't pause when I move the mouse\" in the app's window"
     )]
     Takeover,
     #[error("coordinate ({x}, {y}) is outside the screenshot ({width}x{height})")]

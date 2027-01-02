@@ -71,6 +71,9 @@ fn main() -> anyhow::Result<()> {
         .init();
 
     let cli = Cli::parse();
+    if let Some(Command::Extension) = cli.command {
+        extension::hand_over();
+    }
 
     // On macOS some input calls (keyboard-layout lookups) must run on the
     // main thread, so the main thread services the main dispatch queue and
@@ -117,11 +120,8 @@ async fn stop_signal() {
 async fn serve(cli: Cli) -> anyhow::Result<()> {
     let transport = match cli.command.unwrap_or(Command::Stdio) {
         Command::Update => return update::run().await,
-        Command::Extension => {
-            extension::hand_over();
-            Transport::Stdio
-        }
-        Command::Stdio => Transport::Stdio,
+        // The extension gets here only if the app couldn't take over.
+        Command::Stdio | Command::Extension => Transport::Stdio,
         Command::Http { port, token } => Transport::Http { port, token },
     };
     let display = cli.display.map_or(DisplaySelector::Primary, DisplaySelector::Index);

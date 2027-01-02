@@ -37,6 +37,7 @@ function renderStatus() {
   $("status").textContent = paused ? "Paused" : "Active";
   $("status").classList.toggle("paused", paused);
   $("toggle").textContent = paused ? "Resume" : "Pause";
+  $("paused-by-mouse").hidden = !state.paused_by_mouse;
 }
 
 function updateText(update) {
@@ -143,10 +144,16 @@ async function copy(text, button) {
 $("toggle").addEventListener("click", async () => {
   await invoke("set_paused", { paused: !state.paused });
 });
-$("pause-on-move").addEventListener("change", async (e) => {
-  await invoke("set_pause_on_mouse_move", { on: e.target.checked });
+async function setPauseOnMove(on) {
+  const error = $("pause-on-move-error");
+  error.textContent = "";
+  await invoke("set_pause_on_mouse_move", { on }).catch((e) => (error.textContent = e));
+  error.hidden = !error.textContent;
   await refresh();
-});
+}
+$("pause-on-move").addEventListener("change", (e) => setPauseOnMove(e.target.checked));
+$("resume").addEventListener("click", () => invoke("set_paused", { paused: false }));
+$("resume-and-ignore-mouse").addEventListener("click", () => setPauseOnMove(false));
 $("reveal").addEventListener("click", () => {
   tokenShown = !tokenShown;
   render();
@@ -166,8 +173,13 @@ document.querySelectorAll(".tabs button").forEach((b) =>
 );
 
 listen("activity", ({ payload }) => {
-  if (payload.kind === "paused") state.paused = true;
-  if (payload.kind === "resumed") state.paused = false;
+  if (payload.kind !== "action") {
+    state.paused = payload.kind === "paused";
+    state.paused_by_mouse = payload.reason === "takeover";
+    // The window opens then, maybe while the person is typing elsewhere: a
+    // space must not press what had the focus here before.
+    if (state.paused_by_mouse) document.activeElement?.blur();
+  }
   renderStatus();
   addEvent(payload);
 });

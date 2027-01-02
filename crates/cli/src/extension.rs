@@ -7,7 +7,8 @@ use std::process::Command;
 
 /// Continue as the installed app's executable. Returns if there is none, or if
 /// it can't be started: then this copy has to tell Claude what is missing, as
-/// Claude Desktop shows nothing useful when a server just ends.
+/// Claude Desktop shows nothing useful when a server just ends. Call this from
+/// the main thread, before there are others.
 pub fn hand_over() {
     let Some(executable) = places().into_iter().find(|path| path.is_file()) else { return };
     let error = run(&executable);
@@ -30,7 +31,8 @@ fn places() -> Vec<PathBuf> {
         .open(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\anycomputer")
         .and_then(|key| key.get_string("InstallLocation"))
         .ok()
-        .map(|folder| PathBuf::from(folder.trim_matches('"')));
+        .map(|folder| PathBuf::from(folder.trim_matches('"')))
+        .filter(|folder| folder.is_absolute());
     let usual = std::env::var_os("LOCALAPPDATA").map(|folder| Path::new(&folder).join("anycomputer"));
     noted.into_iter().chain(usual).map(|folder| folder.join("anycomputer.exe")).collect()
 }

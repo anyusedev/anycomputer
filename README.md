@@ -82,8 +82,8 @@ downscaled screenshots → full resolution. Failures come back as tool errors
   **Ctrl+Shift+Esc** (Linux). The hotkey only pauses; resuming is a
   deliberate click.
 - **Human takeover**: if the pointer moves between agent actions (you
-  grabbed the mouse), control pauses until you resume. You can turn that off in
-  the app's window, which agents can't click.
+  grabbed the mouse), control pauses and the app's window opens, where you can
+  resume. You can turn this off there, but agents can't.
 - **Cancelling stops an action halfway**: when the MCP client cancels a call,
   it ends within about a second, and held keys and buttons are let go.
 - **Agents can't operate the app itself**: clicks, drags and scrolls on its
@@ -257,8 +257,8 @@ the app isn't installed, Claude says so as soon as it tries to use it. After
 installing the app, restart Claude Desktop.
 
 - **Approving actions with the mouse pauses control**, as the app takes that for
-  you taking over. Either let Claude use the tools without asking, or turn off
-  **Pause when I move the mouse** in the app's window.
+  you taking over. Its window then opens: choose **Resume, and don't pause when
+  I move the mouse**.
 - **Claude can click in Claude Desktop too**, including on its settings and
   approval buttons, as far as Claude Desktop lets it. Keep that in mind before
   you allow clicks without asking.

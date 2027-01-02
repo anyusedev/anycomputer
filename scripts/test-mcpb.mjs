@@ -1,21 +1,20 @@
 // Check the extension for Claude Desktop on this system: unpack it and start
 // the server with the code that Claude Desktop uses for that, then ask it for
-// its tools and a screenshot. With the app installed, it has to be the app that
-// answers. Without it, the screenshot has to fail and say what to do.
+// its tools and a screenshot. With the app installed, its executable has to be
+// what runs. Without it, the screenshot has to fail and say what to do.
 //
 //   npm install --prefix <folder> @anthropic-ai/mcpb@2.1.2
-//   node scripts/test-mcpb.mjs <folder> <.mcpb file> <"with-app" or "without-app">
+//   node scripts/test-mcpb.mjs <folder> <.mcpb file> [<the installed app's executable>]
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
-const [tools, file, mode] = process.argv.slice(2);
-assert(["with-app", "without-app"].includes(mode), "say whether the app is installed");
+const [tools, file, installed] = process.argv.slice(2);
 const mcpb = await import(pathToFileURL(createRequire(join(resolve(tools), "_")).resolve("@anthropic-ai/mcpb")));
 
 // With a space in it, like the folder that Claude Desktop uses.
@@ -54,11 +53,18 @@ assert.deepEqual(names(manifest.tools), names((await request("tools/list", {})).
 
 const shot = await request("tools/call", { name: "computer_screenshot", arguments: {} });
 const text = shot.content.map((part) => part.text ?? "").join("");
-if (mode === "with-app") {
+if (installed) {
+  // The extension's own copy could reach the running app too, so look which runs.
+  const [program, ...rest] =
+    process.platform === "darwin"
+      ? ["ps", "-o", "comm=", "-p", `${server.pid}`]
+      : ["powershell", "-Command", `(Get-CimInstance Win32_Process -Filter "ParentProcessId=${server.pid}").ExecutablePath`];
+  const running = execFileSync(program, rest, { encoding: "utf8" }).trim().split(/\r?\n/);
+  assert(running.some((path) => relative(path, installed) === ""), `${running} runs, not ${installed}`);
   assert(!shot.isError && shot.content[0].type === "image", text);
 } else {
   assert(shot.isError && text.includes("install"), text);
 }
-console.log(`${manifest.name} ${manifest.version} ${mode} on ${process.platform}: ${text}`);
+console.log(`${manifest.name} ${manifest.version} ${installed ? "with" : "without"} the app on ${process.platform}: ${text}`);
 server.removeAllListeners("exit");
 server.stdin.end();

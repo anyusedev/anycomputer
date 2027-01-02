@@ -19,7 +19,9 @@ mod updates;
 use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anycomputer_mcp::{ComputerUseServer, http};
 use anycomputer_platform::{
@@ -43,6 +45,9 @@ const PAUSE_HOTKEY: &str = "CmdOrCtrl+Shift+Escape";
 #[cfg(windows)]
 const PAUSE_HOTKEY: &str = "Ctrl+Alt+Escape";
 const RECENT_EVENTS: usize = 200;
+/// How long agents must have done nothing before a change that only the person
+/// may make counts as theirs.
+const NOT_AN_AGENT: Duration = Duration::from_secs(1);
 
 struct AppState {
     controller: Arc<Controller>,
@@ -55,6 +60,8 @@ struct AppState {
     cancel: CancellationToken,
     settings: Arc<SettingsFile>,
     updates: Arc<Updates>,
+    /// Whether the window is only open because the person moved the mouse.
+    opened_by_pause: AtomicBool,
 }
 
 impl AppState {
@@ -78,6 +85,7 @@ struct TrayItems {
 #[derive(Serialize)]
 struct Snapshot {
     paused: bool,
+    paused_by_mouse: bool,
     pause_on_mouse_move: bool,
     url: String,
     token: String,
@@ -95,6 +103,7 @@ struct Snapshot {
 fn get_state(app: AppHandle, state: State<'_, AppState>) -> Snapshot {
     Snapshot {
         paused: state.controller.is_paused(),
+        paused_by_mouse: state.controller.pause_reason() == Some(PauseReason::Takeover),
         pause_on_mouse_move: state.settings.get().pause_on_mouse_move,
         url: format!("http://127.0.0.1:{PORT}/mcp"),
         token: state.token.clone(),
@@ -119,12 +128,18 @@ fn set_paused(paused: bool, state: State<'_, AppState>) {
 }
 
 /// Only in the window, which agents can't click, and not in the tray menu.
+/// They could still get there with the keyboard, by switching windows and
+/// pressing more keys in one action. So nothing may be turned off just after one.
 #[tauri::command]
-fn set_pause_on_mouse_move(on: bool, state: State<'_, AppState>) {
+fn set_pause_on_mouse_move(on: bool, state: State<'_, AppState>) -> Result<(), String> {
+    if !on && !state.controller.is_idle(NOT_AN_AGENT) {
+        return Err("An agent is using the computer right now. Pause it first.".into());
+    }
     state.controller.set_takeover_detection(on);
     if let Err(e) = state.settings.update(|s| s.pause_on_mouse_move = on) {
         tracing::error!("can't save the setting: {e}");
     }
+    Ok(())
 }
 
 #[tauri::command]
@@ -224,6 +239,23 @@ fn show_window(app: &AppHandle) {
     }
 }
 
+/// Moving the mouse paused control, maybe only to approve an action elsewhere:
+/// let the person see that and choose, and get out of the way after that.
+fn show_pause_by_mouse(app: &AppHandle, state: &AppState, event: &Event) {
+    let Some(w) = app.get_webview_window("main") else { return };
+    match event {
+        Event::Paused { reason: PauseReason::Takeover, .. } => {
+            let was_open = w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false);
+            state.opened_by_pause.store(!was_open, Ordering::SeqCst);
+            show_window(app);
+        }
+        Event::Resumed { .. } if state.opened_by_pause.swap(false, Ordering::SeqCst) => {
+            let _ = w.hide();
+        }
+        _ => {}
+    }
+}
+
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, "status", "Agent control: active", false, None::<&str>)?;
     let toggle = MenuItem::with_id(app, "toggle", "Pause agent control", true, Some(PAUSE_HOTKEY))?;
@@ -260,7 +292,10 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                     state.controller.pause(PauseReason::User);
                 }
             }
-            "show" => show_window(app),
+            "show" => {
+                app.state::<AppState>().opened_by_pause.store(false, Ordering::SeqCst);
+                show_window(app);
+            }
             "update" => app.state::<AppState>().updates.click(),
             "auto-update" => {
                 let state = app.state::<AppState>();
@@ -346,13 +381,14 @@ fn main() {
                 cancel: CancellationToken::new(),
                 settings: settings.clone(),
                 updates: updates.clone(),
+                opened_by_pause: AtomicBool::new(false),
             };
 
             // Forward audit events to the window, the tray and the on-screen indicator.
             let indicator = Arc::new(indicator::Indicator::new(&handle, controller.clone())?);
             let ticker = indicator.clone();
             tauri::async_runtime::spawn(async move {
-                let mut every = tokio::time::interval(std::time::Duration::from_secs(1));
+                let mut every = tokio::time::interval(Duration::from_secs(1));
                 loop {
                     every.tick().await;
                     ticker.tick();
@@ -376,6 +412,7 @@ fn main() {
                             if let Some(state) = events_handle.try_state::<AppState>() {
                                 update_tray(&events_handle, state.controller.is_paused());
                                 state.save_paused();
+                                show_pause_by_mouse(&events_handle, &state, &event);
                             }
                         }
                         Event::Action { .. } => {}
