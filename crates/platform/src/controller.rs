@@ -13,6 +13,9 @@ use crate::Error;
 /// How far (logical px) the pointer may drift from where we left it before
 /// we assume a human moved it.
 const TAKEOVER_TOLERANCE: i32 = 3;
+/// How long after resuming the person may go on moving the mouse, such as away
+/// from the button or the menu, before that counts as a takeover again.
+const AFTER_RESUME: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
@@ -52,6 +55,8 @@ struct Control {
     takeover_detection: bool,
     /// Where we last put the pointer, in global logical coordinates.
     expected_pointer: Option<(i32, i32)>,
+    /// When the person last resumed control.
+    resumed: Option<Instant>,
 }
 
 /// What agents are doing, for a restart that must not interrupt them.
@@ -78,7 +83,7 @@ impl Controller {
     pub fn new(takeover_detection: bool) -> Self {
         let (events, _) = broadcast::channel(256);
         Self {
-            control: Mutex::new(Control { paused: None, takeover_detection, expected_pointer: None }),
+            control: Mutex::new(Control { paused: None, takeover_detection, expected_pointer: None, resumed: None }),
             next_id: AtomicU64::new(1),
             events,
             activity: Mutex::new(Activity { running: 0, idle_since: Instant::now(), held: None }),
@@ -158,7 +163,9 @@ impl Controller {
     }
 
     pub fn resume(&self) {
-        self.end_pause(self.control.lock().unwrap());
+        let mut control = self.control.lock().unwrap();
+        control.resumed = Some(Instant::now());
+        self.end_pause(control);
     }
 
     fn end_pause(&self, mut control: MutexGuard<'_, Control>) {
@@ -190,7 +197,9 @@ impl Controller {
 
     /// Record where an action left the pointer.
     pub(crate) fn pointer_moved(&self, pos: (i32, i32)) {
-        self.control.lock().unwrap().expected_pointer = Some(pos);
+        let mut control = self.control.lock().unwrap();
+        let just_resumed = control.resumed.is_some_and(|resumed| resumed.elapsed() < AFTER_RESUME);
+        control.expected_pointer = (!just_resumed).then_some(pos);
     }
 
     /// Accept wherever the pointer is when the next action starts.
@@ -237,6 +246,18 @@ mod tests {
         c.resume();
         // After resume the old position is forgotten.
         c.admit(Some((400, 300))).unwrap();
+    }
+
+    #[test]
+    fn the_person_may_move_on_after_resuming() {
+        let c = Controller::new(true);
+        c.pause(PauseReason::User);
+        c.resume();
+        c.pointer_moved((100, 100));
+        c.admit(Some((400, 300))).unwrap();
+        c.control.lock().unwrap().resumed = Instant::now().checked_sub(AFTER_RESUME);
+        c.pointer_moved((100, 100));
+        assert!(matches!(c.admit(Some((400, 300))), Err(Error::Takeover)));
     }
 
     #[test]

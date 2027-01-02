@@ -192,13 +192,13 @@ impl LocalComputer {
         let _running = match self.controller.begin() {
             Ok(running) => running,
             Err(e) => {
-                self.controller.record(name, detail, controller::Outcome::Blocked(e.to_string()));
+                self.controller.record(name, detail, controller::Outcome::Blocked(audit::failure(&e)));
                 return Err(e);
             }
         };
         let pointer = self.input.location().await.ok();
         if let Err(e) = self.controller.admit(pointer) {
-            self.controller.record(name, detail, controller::Outcome::Blocked(e.to_string()));
+            self.controller.record(name, detail, controller::Outcome::Blocked(audit::failure(&e)));
             return Err(e);
         }
         let moves_pointer = action.as_ref().is_some_and(moves_pointer);

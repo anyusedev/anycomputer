@@ -56,11 +56,15 @@ pub fn detail(action: &Action) -> String {
     }
 }
 
-/// Why an action failed. Only the agent is told which key was wrong, as that
-/// may be text that it meant to type.
+/// Why an action failed or was blocked, for a person: agents are told what to ask
+/// them for instead. Only the agent is told which key was wrong, as that may be
+/// text that it meant to type.
 pub fn failure(error: &Error) -> String {
     match error {
         Error::InvalidArgument(_) => "something in the action is missing or wrong".into(),
+        Error::Paused => "agents were paused".into(),
+        Error::Takeover => "you had moved the mouse".into(),
+        Error::Refused(why) => why.clone(),
         error => error.to_string(),
     }
 }
