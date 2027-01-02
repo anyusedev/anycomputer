@@ -23,8 +23,8 @@ use image::imageops::{self, FilterType};
 use image::{ImageEncoder, RgbaImage};
 use xcap::Monitor;
 
-use crate::Error;
 use crate::os::{Current, Os};
+use crate::{Error, target};
 
 /// Largest screenshot we send to the model, in pixels. Larger screens are
 /// downscaled to fit (keeping aspect ratio); smaller ones are sent as-is.
@@ -131,6 +131,17 @@ pub struct Screen {
     display: DisplaySelector,
     bounds: ScreenshotBounds,
     last_map: Mutex<Option<ScreenMap>>,
+    look: Mutex<Option<Look>>,
+}
+
+/// What the agent saw last.
+struct Look {
+    /// The screen, at full resolution.
+    image: RgbaImage,
+    /// Where the pointer was then, and where the agent has put it since, in
+    /// global logical coordinates. Things there may look different because of
+    /// the pointer.
+    touched: Vec<(i32, i32)>,
 }
 
 #[derive(Debug, Clone)]
@@ -141,7 +152,7 @@ pub enum DisplaySelector {
 
 impl Screen {
     pub fn new(display: DisplaySelector, bounds: ScreenshotBounds) -> Self {
-        Self { display, bounds, last_map: Mutex::new(None) }
+        Self { display, bounds, last_map: Mutex::new(None), look: Mutex::new(None) }
     }
 
     fn monitor(&self) -> Result<Monitor, Error> {
@@ -191,11 +202,47 @@ impl Screen {
     pub fn screenshot(&self) -> Result<Image, Error> {
         let (raw, map) = self.capture_raw()?;
         let img = if (raw.width(), raw.height()) == (map.shot_width, map.shot_height) {
-            raw
+            raw.clone()
         } else {
             imageops::resize(&raw, map.shot_width, map.shot_height, FilterType::Triangle)
         };
-        encode(&img)
+        let image = encode(&img)?;
+        *self.look.lock().unwrap() = Some(Look { image: raw, touched: Vec::new() });
+        Ok(image)
+    }
+
+    /// Note that the pointer is, or was, at this global logical point.
+    pub fn touched(&self, point: (i32, i32)) {
+        if let Some(look) = self.look.lock().unwrap().as_mut()
+            && !look.touched.contains(&point)
+        {
+            look.touched.push(point);
+        }
+    }
+
+    /// Whether the place at a global logical point looks different from what
+    /// the agent saw there last. Without a look there is nothing to compare.
+    pub fn target_changed(&self, (x, y): (i32, i32)) -> Result<bool, Error> {
+        let (look, map) = (self.look.lock().unwrap(), self.map()?);
+        let Some(Look { image: look, touched }) = &*look else { return Ok(false) };
+        let (x, y) = (x - map.origin_x, y - map.origin_y);
+        if x < 0 || y < 0 || x >= map.logical_width as i32 || y >= map.logical_height as i32 {
+            // On another display, which the agent has never seen.
+            return Ok(false);
+        }
+        let scale = look.width() as f64 / map.logical_width as f64;
+        let patch = target::patch(look, scale, (x as u32, y as u32));
+        let (left, top, width, height) = patch;
+        let now = self.monitor()?.capture_region(left, top, width, height).map_err(Error::capture)?;
+        let raw = target::to_raw(patch, scale);
+        if !target::changed(look, raw, &now, scale) {
+            return Ok(false);
+        }
+        let in_patch = |&(x, y): &(i32, i32)| {
+            let (x, y) = (x - map.origin_x - left as i32, y - map.origin_y - top as i32);
+            (0..width as i32).contains(&x) && (0..height as i32).contains(&y)
+        };
+        Ok(!(touched.iter().any(in_patch) && target::same_shape(look, raw, &now, scale)))
     }
 
     /// Full-resolution crop of a screenshot-space region, scaled to fit the
@@ -204,6 +251,12 @@ impl Screen {
         let (raw, map) = self.capture_raw()?;
         let (x, y, w, h) = map.to_physical_rect(region)?;
         let crop = imageops::crop_imm(&raw, x, y, w, h).to_image();
+        // The agent has now seen this part as it is.
+        if let Some(look) = self.look.lock().unwrap().as_mut()
+            && look.image.dimensions() == raw.dimensions()
+        {
+            imageops::replace(&mut look.image, &crop, x.into(), y.into());
+        }
         let (tw, th) = fit_within((w, h), self.bounds);
         let img = if (tw, th) == (w, h) { crop } else { imageops::resize(&crop, tw, th, FilterType::Lanczos3) };
         encode(&img)

@@ -20,6 +20,11 @@ pub enum Error {
     InvalidArgument(String),
     #[error("refused: {0}")]
     Refused(String),
+    #[error(
+        "nothing was done, because the screen has changed at ({x}, {y}) since your last screenshot; take a new \
+         screenshot, check that the target is still there, and try again"
+    )]
+    Changed { x: i32, y: i32 },
     #[error("screen capture failed: {0}")]
     Capture(String),
     #[error("input failed: {0}")]
@@ -35,7 +40,8 @@ impl From<Error> for v1::Error {
             Error::Takeover => Code::Takeover,
             Error::OutOfBounds { .. } => Code::OutOfBounds,
             Error::InvalidArgument(_) => Code::InvalidArgument,
-            Error::Refused(_) => Code::Refused,
+            // A code of its own would be better, but the protocol is frozen.
+            Error::Refused(_) | Error::Changed { .. } => Code::Refused,
             Error::Capture(_) => Code::CaptureFailed,
             Error::Input(_) => Code::InputFailed,
             Error::Unsupported(_) => Code::Unsupported,

@@ -20,6 +20,7 @@ mod keys;
 mod local;
 mod os;
 mod screen;
+mod target;
 
 pub use controller::{Controller, Event, Outcome, PauseReason};
 pub(crate) use error::Error;

@@ -1,7 +1,7 @@
 //! The computer this process runs on.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anycomputer_protocol::v1::perform_request::Action;
 use anycomputer_protocol::v1::perform_response::Result as Outcome;
@@ -45,6 +45,10 @@ pub struct LocalComputer {
     guard: Option<Arc<dyn ActionGuard>>,
     /// Held while an action runs, so that two of them never mix.
     turn: Mutex<()>,
+    /// Refuse to click where the screen has changed since the agent's last look.
+    check_changes: bool,
+    /// When an action that may change the screen last ended.
+    last_input: std::sync::Mutex<Option<Instant>>,
 }
 
 impl LocalComputer {
@@ -58,7 +62,22 @@ impl LocalComputer {
         guard: Option<Arc<dyn ActionGuard>>,
     ) -> Self {
         Current::prepare_process();
-        Self { screen: Screen::new(display, bounds), input: Input::default(), controller, guard, turn: Mutex::new(()) }
+        Self {
+            screen: Screen::new(display, bounds),
+            input: Input::default(),
+            controller,
+            guard,
+            turn: Mutex::new(()),
+            check_changes: true,
+            last_input: std::sync::Mutex::default(),
+        }
+    }
+
+    /// Whether to refuse to click where the screen has changed since the
+    /// agent's last look. On unless this turns it off.
+    pub fn check_changes(mut self, on: bool) -> Self {
+        self.check_changes = on;
+        self
     }
 
     /// Call this before the process exits, so that the keyboard is left as it
@@ -83,14 +102,49 @@ impl LocalComputer {
         }
     }
 
+    /// Fail if what is at this logical point isn't what the agent saw there.
+    /// What only flickers, such as a text cursor, gets a few chances.
+    async fn check_unchanged(&self, point: (i32, i32)) -> Result<(), Error> {
+        const RETRY_AFTER_MS: [u64; 3] = [80, 200, 400];
+        /// How long apps get to show what the action before this one did.
+        const SETTLE: Duration = Duration::from_millis(150);
+        if !self.check_changes {
+            return Ok(());
+        }
+        let start = Instant::now();
+        let last_input = *self.last_input.lock().unwrap();
+        if let Some(at) = last_input {
+            tokio::time::sleep(SETTLE.saturating_sub(at.elapsed())).await;
+        }
+        let mut tries = RETRY_AFTER_MS.into_iter();
+        let changed = loop {
+            if !self.screen.target_changed(point)? {
+                break false;
+            }
+            let Some(wait) = tries.next() else { break true };
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+        };
+        let (took, retries) = (start.elapsed().as_micros() as u64, RETRY_AFTER_MS.len() - tries.len());
+        tracing::info!(took, retries, changed, "compared the target with the last look");
+        if !changed {
+            return Ok(());
+        }
+        let (x, y) = self.screen.map()?.locate(point.0, point.1).unwrap_or(point);
+        Err(Error::Changed { x, y })
+    }
+
     /// Resolve where a pointer action will land (a screenshot coordinate, or
     /// the current pointer), check it with the guard, and move there.
-    async fn aim(&self, at: Option<Point>) -> Result<(), Error> {
+    /// `presses` says whether a button will go down there.
+    async fn aim(&self, at: Option<Point>, presses: bool) -> Result<(), Error> {
         let target = match at {
             Some(Point { x, y }) => self.screen.map()?.to_logical(x, y)?,
             None => self.input.location().await?,
         };
         self.guard_pointer(target)?;
+        if presses {
+            self.check_unchanged(target).await?;
+        }
         if at.is_some() {
             self.move_to(target).await?;
         }
@@ -100,6 +154,7 @@ impl LocalComputer {
     async fn move_to(&self, target: (i32, i32)) -> Result<(), Error> {
         self.input.move_to(target.0, target.1).await?;
         self.controller.pointer_moved(target);
+        self.screen.touched(target);
         Ok(())
     }
 
@@ -111,7 +166,8 @@ impl LocalComputer {
     }
 
     async fn left_button(&self, direction: Direction, at: Option<Point>) -> Result<Outcome, Error> {
-        self.aim(at).await?;
+        // Always let the button go: refusing that would leave it stuck.
+        self.aim(at, direction == Direction::Press).await?;
         self.input.button(enigo::Button::Left, direction).await?;
         self.sync_pointer().await;
         Ok(Outcome::Done(Done {}))
@@ -121,7 +177,13 @@ impl LocalComputer {
     async fn run(&self, action: Option<Action>) -> Result<Outcome, Error> {
         Current::check_desktop()?;
         match check(action)? {
-            Action::Screenshot(_) => return Ok(Outcome::Image(self.screen.screenshot()?)),
+            Action::Screenshot(_) => {
+                let image = self.screen.screenshot()?;
+                if let Ok(pointer) = self.input.location().await {
+                    self.screen.touched(pointer);
+                }
+                return Ok(Outcome::Image(image));
+            }
             Action::Zoom(Zoom { region }) => {
                 let Region { left, top, right, bottom } = region.ok_or_else(|| missing("region"))?;
                 return Ok(Outcome::Image(self.screen.zoom([left, top, right, bottom])?));
@@ -135,7 +197,7 @@ impl LocalComputer {
             Action::Click(click) => {
                 let button = mouse_button(click.button())?;
                 let modifiers = parse_modifiers(&click.modifiers)?;
-                self.aim(click.at).await?;
+                self.aim(click.at, true).await?;
                 self.input.click(button, click.count, modifiers).await?;
                 self.sync_pointer().await;
             }
@@ -154,15 +216,19 @@ impl LocalComputer {
                 let to = map.to_logical(to.x, to.y)?;
                 self.guard_pointer(from)?;
                 self.guard_pointer(to)?;
+                self.check_unchanged(from).await?;
+                self.check_unchanged(to).await?;
                 self.input.drag(from, to).await?;
                 self.controller.pointer_moved(to);
+                self.screen.touched(from);
+                self.screen.touched(to);
             }
             Action::LeftMouseDown(LeftMouseDown { at }) => return self.left_button(Direction::Press, at).await,
             Action::LeftMouseUp(LeftMouseUp { at }) => return self.left_button(Direction::Release, at).await,
             Action::Scroll(scroll) => {
                 let (amount, axis) = wheel(scroll.direction(), scroll.amount)?;
                 let modifiers = parse_modifiers(&scroll.modifiers)?;
-                self.aim(scroll.at).await?;
+                self.aim(scroll.at, false).await?;
                 self.input.scroll(amount, axis, modifiers).await?;
             }
             Action::TypeText(TypeText { text }) => {
@@ -202,8 +268,15 @@ impl LocalComputer {
             return Err(e);
         }
         let moves_pointer = action.as_ref().is_some_and(moves_pointer);
+        let only_looks = matches!(
+            action,
+            Some(Action::Screenshot(_) | Action::Zoom(_) | Action::GetCursorPosition(_) | Action::GetInfo(_))
+        );
         let mut cancelled = Cancelled { controller: &self.controller, name, detail: Some(detail), moves_pointer };
         let result = self.run(action).await;
+        if !only_looks {
+            *self.last_input.lock().unwrap() = Some(Instant::now());
+        }
         let outcome = match &result {
             Ok(_) => controller::Outcome::Ok,
             Err(e) => controller::Outcome::Failed(e.to_string()),

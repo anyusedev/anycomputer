@@ -38,6 +38,9 @@ struct Cli {
     /// Don't pause when the pointer is moved by someone else between actions.
     #[arg(long, global = true, env = "ANYCOMPUTER_NO_TAKEOVER_DETECTION")]
     no_takeover_detection: bool,
+    /// Click even where the screen has changed since the last screenshot.
+    #[arg(long, global = true, env = "ANYCOMPUTER_NO_CHANGE_CHECK")]
+    no_change_check: bool,
 }
 
 #[derive(Subcommand)]
@@ -127,7 +130,7 @@ async fn serve(cli: Cli) -> anyhow::Result<()> {
     let display = cli.display.map_or(DisplaySelector::Primary, DisplaySelector::Index);
     let bounds = ScreenshotBounds { max_width: cli.max_width, max_height: cli.max_height };
     let controller = Arc::new(Controller::new(!cli.no_takeover_detection));
-    let computer = Arc::new(LocalComputer::new(display, bounds, controller, None));
+    let computer = Arc::new(LocalComputer::new(display, bounds, controller, None).check_changes(!cli.no_change_check));
     let server = ComputerUseServer::new(computer.clone());
     let result = serve_over(transport, server).await;
     computer.close();
