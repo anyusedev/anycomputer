@@ -20,6 +20,9 @@ pub enum Error {
     InvalidArgument(String),
     #[error("refused: {0}")]
     Refused(String),
+    /// Outside the limits of the current job.
+    #[error("refused: {0}")]
+    OutsideLimits(String),
     #[error("screen capture failed: {0}")]
     Capture(String),
     #[error("input failed: {0}")]
@@ -35,7 +38,7 @@ impl From<Error> for v1::Error {
             Error::Takeover => Code::Takeover,
             Error::OutOfBounds { .. } => Code::OutOfBounds,
             Error::InvalidArgument(_) => Code::InvalidArgument,
-            Error::Refused(_) => Code::Refused,
+            Error::Refused(_) | Error::OutsideLimits(_) => Code::Refused,
             Error::Capture(_) => Code::CaptureFailed,
             Error::Input(_) => Code::InputFailed,
             Error::Unsupported(_) => Code::Unsupported,

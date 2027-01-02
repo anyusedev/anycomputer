@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use anycomputer_platform::Job;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -18,11 +19,14 @@ pub struct Settings {
     /// The version whose installer could not be started, which restarted the
     /// app. Trying that again by itself could go on forever.
     pub failed_update: Option<String>,
+    /// The job that agents are limited to, also once it is over: a restart must
+    /// not remove its limits.
+    pub job: Option<Job>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { paused: false, auto_update: true, start_hidden: false, failed_update: None }
+        Self { paused: false, auto_update: true, start_hidden: false, failed_update: None, job: None }
     }
 }
 

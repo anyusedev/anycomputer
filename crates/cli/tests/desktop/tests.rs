@@ -34,6 +34,8 @@ pub const ALL: &[(&str, Test)] = &[
     ("cancelling_a_call_stops_it", cancelling_a_call_stops_it),
     #[cfg(target_os = "linux")]
     ("leaves_the_keyboard_as_it_was", leaves_the_keyboard_as_it_was),
+    #[cfg(target_os = "linux")]
+    ("a_job_allows_only_its_apps", a_job_allows_only_its_apps),
     ("http_needs_the_token", http_needs_the_token),
     ("app_drives_the_desktop", app_drives_the_desktop),
 ];
@@ -599,6 +601,68 @@ fn leaves_the_keyboard_as_it_was(probe: &Probe) {
         expect_text(probe, "ÀÉÎ 你好");
         client.stop(stop);
         assert!(probe.keymap() == before, "the server changed the keyboard layout and left it that way");
+    }
+}
+
+// ---- job limits -------------------------------------------------------------
+
+/// The window belongs to this process, so that is the app to allow or not.
+#[cfg(target_os = "linux")]
+fn a_job_allows_only_its_apps(probe: &Probe) {
+    let this = std::env::current_exe().unwrap();
+    let (x, y) = (WIDTH / 4, HEIGHT / 4);
+    let inside = |agent: &Agent| {
+        let ((left, top), (width, height)) = (probe.origin, probe.screen);
+        let (w, h) = agent.shot;
+        ((left + x) * w / width, (top + y) * h / height)
+    };
+
+    let mut agent = Agent::stdio(probe, &["--only-app", this.to_str().unwrap(), "--minutes", "5"]);
+    let at = agent.at((x, y));
+    agent.call("computer_left_click", json!({"coordinate": at}));
+    agent.call("computer_type", json!({"text": "allowed"}));
+    expect_text(probe, "allowed");
+    let (px, py) = inside(&agent);
+    let image = decode(&agent.call("computer_screenshot", json!({})));
+    assert!(same_color(*image.get_pixel(px as u32, py as u32), COLORS[0][0]), "the app is visible");
+    let shown = image.pixels().filter(|p| p.0[..3] != [0, 0, 0]).count() as f64 / image.pixels().len() as f64;
+    let expected = f64::from(WIDTH * HEIGHT) / f64::from(probe.screen.0 * probe.screen.1);
+    assert!((shown / expected - 1.0).abs() < 0.05, "only the app is visible: {shown}, not {expected}");
+
+    // Next to the window, and keys that no app gets.
+    let before = probe.events();
+    for (tool, arguments) in [
+        ("computer_left_click", json!({"coordinate": [5, 5]})),
+        ("computer_mouse_move", json!({"coordinate": [5, 5]})),
+        ("computer_left_click_drag", json!({"start_coordinate": at, "coordinate": [5, 5]})),
+        ("computer_key", json!({"text": "super"})),
+        ("computer_hold_key", json!({"text": "alt+Tab", "duration": 0.1})),
+    ] {
+        let error = agent.client.call_err(tool, arguments);
+        assert!(error.contains("limited") && error.contains("job"), "{tool}: {error}");
+    }
+    assert_eq!(probe.events(), before);
+    drop(agent);
+
+    probe.focus();
+    let mut agent = Agent::stdio(probe, &["--only-app", "/usr/bin/another-app", "--minutes", "5"]);
+    let at = agent.at((x, y));
+    for (tool, arguments) in [
+        ("computer_left_click", json!({"coordinate": at})),
+        ("computer_scroll", json!({"coordinate": at, "scroll_direction": "down", "scroll_amount": 1})),
+        ("computer_type", json!({"text": "refused"})),
+        ("computer_key", json!({"text": "ctrl+a"})),
+    ] {
+        let error = agent.client.call_err(tool, arguments);
+        assert!(error.contains("\"another-app\""), "{tool}: {error}");
+    }
+    assert_eq!(probe.events(), []);
+    for (tool, arguments) in [
+        ("computer_screenshot", json!({})),
+        ("computer_zoom", json!({"region": [at[0], at[1], at[0].as_i64().unwrap() + 9, at[1].as_i64().unwrap() + 9]})),
+    ] {
+        let image = decode(&agent.call(tool, arguments));
+        assert!(image.pixels().all(|p| p.0 == [0, 0, 0, 255]), "{tool} shows another app");
     }
 }
 

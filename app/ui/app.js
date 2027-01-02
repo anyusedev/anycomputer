@@ -13,7 +13,8 @@ let tokenShown = false;
 // Snippets show a masked token unless revealed; Copy always copies the real one.
 function snippet(kind, reveal = tokenShown) {
   const url = state.url;
-  const token = reveal ? state.token : "<token>";
+  // Each agent has a key of its own, so that a job can be for one of them.
+  const token = reveal ? state.tokens[kind] : "<token>";
   switch (kind) {
     case "claude":
       return `claude mcp add --transport http computer ${url} \\\n  --header "Authorization: Bearer ${token}"`;
@@ -66,9 +67,10 @@ function renderUpdate() {
 
 function render() {
   renderStatus();
+  renderJob();
   renderUpdate();
   $("url").textContent = state.url;
-  $("token").textContent = tokenShown ? state.token : "••••••••••••••••";
+  $("token").textContent = tokenShown ? state.tokens[tab] : "••••••••••••••••";
   $("reveal").textContent = tokenShown ? "Hide" : "Show";
   const hotkey = { macos: "⌘⇧Esc", windows: "Ctrl+Alt+Esc" }[state.platform] ?? "Ctrl+Shift+Esc";
   $("hotkey").textContent = hotkey;
@@ -90,6 +92,123 @@ function render() {
     $("perm-ax-name").textContent = perms.control_pane;
   }
 }
+
+// ---- job limits ----
+
+let refusal = null;
+let replacing = false; // choosing a new job while there is one
+
+function renderJob() {
+  const job = state.job;
+  const form = !job || replacing;
+  $("job-form").hidden = !form;
+  $("job-current").hidden = form;
+  if (form) return;
+  $("job-title").textContent = job.name;
+  $("job-who").textContent = job.agent ? job.agent.name : "Any agent";
+  $("job-where").textContent = job.apps.map((app) => app.name).join(", ");
+  const minutes = Math.max(0, Math.ceil((job.ends_at_ms - Date.now()) / 60000));
+  const end = new Date(job.ends_at_ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  $("job-when").textContent = job.over
+    ? `${job.over === "time" ? "Time is up." : "You ended it."} Agents can't do anything until you start a new job or remove the limits.`
+    : `Until ${end} (${minutes} min left)`;
+  $("job-end").hidden = !!job.over;
+  $("job-new").hidden = !job.over;
+  renderRefusal();
+}
+
+function renderRefusal() {
+  const box = $("job-refusal");
+  box.hidden = !refusal || refusal.job.id !== state.job?.id || refusal.can_ask.length === 0;
+  if (box.hidden) return;
+  const apps = refusal.outside.map((target) => target.app.name).join(" and ");
+  const what = `${refusal.action.replaceAll("_", " ")} ${refusal.detail}`.trim();
+  const text = document.createElement("p");
+  const reason = { app: `in ${apps}`, system_shortcut: "with keys that the system handles", ended: "after the end" };
+  text.textContent = `Refused: ${refusal.agent?.name ?? "An agent"} tried “${what}” ${reason[refusal.breach] ?? ""}.`;
+  const choices = {
+    once: ["Allow once", "once"],
+    app: [`Add ${apps} to the job`, "add_apps"],
+    extend: ["Give it 15 more minutes", { extend: { minutes: 15 } }],
+  };
+  const buttons = refusal.can_ask.map((ask) => {
+    const [label, change] = choices[ask];
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.addEventListener("click", async () => {
+      await invoke("approve", { refusal: refusal.id, change });
+      refusal = null;
+      renderRefusal();
+    });
+    return button;
+  });
+  box.replaceChildren(text, ...buttons);
+}
+
+async function listApps() {
+  const box = $("job-apps");
+  const chosen = new Set([...box.querySelectorAll("input:checked")].map((input) => input.value));
+  try {
+    const apps = await invoke("open_apps");
+    box.replaceChildren(
+      ...apps.map((app) => {
+        const label = document.createElement("label");
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.value = app.id;
+        input.checked = chosen.has(app.id);
+        input.app = app;
+        label.append(input, app.name);
+        label.title = app.id;
+        return label;
+      }),
+    );
+    if (!apps.length) box.textContent = "No app has a window open. Open the ones for this job, then refresh.";
+  } catch (e) {
+    box.textContent = String(e);
+  }
+  warnAboutApps();
+}
+
+function chosenApps() {
+  return [...document.querySelectorAll("#job-apps input:checked")].map((input) => input.app);
+}
+
+function warnAboutApps() {
+  const names = chosenApps()
+    .filter((app) => app.can_do_anything)
+    .map((app) => app.name);
+  $("job-warning").hidden = names.length === 0;
+  $("job-warning").textContent = `An agent can use ${names.join(" and ")} to do anything on this computer, so the limits mean little.`;
+}
+
+$("job-apps").addEventListener("change", warnAboutApps);
+$("job-refresh").addEventListener("click", listApps);
+$("job-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const agent = state.agents.find((a) => a.id === $("job-agent").value) ?? null;
+  const apps = chosenApps().map(({ id, name }) => ({ id, name }));
+  const job = { name: $("job-name").value, agent, apps, minutes: Number($("job-minutes").value) };
+  const error = $("job-error");
+  try {
+    await invoke("start_job", { job });
+    error.hidden = true;
+    replacing = false;
+    await refresh();
+  } catch (problem) {
+    error.hidden = false;
+    error.textContent = `Could not start: ${problem}.`;
+  }
+});
+$("job-end").addEventListener("click", () => invoke("end_job"));
+$("job-remove").addEventListener("click", () => invoke("remove_limits"));
+$("job-new").addEventListener("click", () => {
+  replacing = true;
+  renderJob();
+  listApps();
+});
+setInterval(() => state && renderJob(), 10000);
 
 function time(ms) {
   return new Date(ms).toLocaleTimeString([], { hour12: false });
@@ -146,7 +265,7 @@ $("reveal").addEventListener("click", () => {
   tokenShown = !tokenShown;
   render();
 });
-$("copy-token").addEventListener("click", (e) => copy(state.token, e.target));
+$("copy-token").addEventListener("click", (e) => copy(state.tokens[tab], e.target));
 $("copy-snippet").addEventListener("click", (e) => copy(snippet(tab, true), e.target));
 $("req-screen").addEventListener("click", async () => {
   await invoke("request_screen_recording");
@@ -161,6 +280,18 @@ document.querySelectorAll(".tabs button").forEach((b) =>
 );
 
 listen("activity", ({ payload }) => {
+  if (payload.kind === "job") {
+    if (state) {
+      state.job = payload.job;
+      renderJob();
+    }
+    return;
+  }
+  if (payload.kind === "refused") {
+    refusal = payload;
+    if (state) renderJob();
+    return;
+  }
   if (payload.kind === "paused") state.paused = true;
   if (payload.kind === "resumed") state.paused = false;
   renderStatus();
@@ -174,4 +305,9 @@ listen("update", ({ payload }) => {
 listen("server-error", refresh);
 window.addEventListener("focus", refresh);
 
-refresh().then(() => state.recent.forEach(addEvent));
+refresh().then(() => {
+  const agents = state.agents.map((agent) => new Option(agent.name, agent.id));
+  $("job-agent").replaceChildren(new Option("Any agent", ""), ...agents);
+  state.recent.filter((ev) => ev.kind !== "job" && ev.kind !== "refused").forEach(addEvent);
+  listApps();
+});
