@@ -128,8 +128,8 @@ version. AI tools can start it from there:
 
 ## Updates
 
-The app and the CLI from a [release](https://github.com/anyusedev/anycomputer/releases)
-can update themselves. The builds in the next section can't.
+The app from a [release](https://github.com/anyusedev/anycomputer/releases)
+updates itself. The builds in the next section can't.
 
 - **App**: it looks for a new release when it starts and every 6 hours. It
   installs one, which restarts the app, once no agent has done anything for 10
@@ -137,13 +137,13 @@ can update themselves. The builds in the next section can't.
   menu. The same menu can check, or update right away. Updates to the `.deb`
   package wait for you, as they need your password, and so do updates to a Mac
   app that your account may not change.
-- **CLI**: the one in the app updates with it. If you downloaded it on its own, run
-  `anycomputer update`. Servers that are already running keep the old version
-  until your MCP client starts them again.
+- **The `anycomputer` command**: it is in the app, so it updates with it. Servers
+  that are already running keep the old version until your MCP client starts
+  them again.
 - **Extension for Claude Desktop**: it runs what is in the app, so it is up to
   date when the app is.
 
-The app and the CLI only install files that are signed with both of the project's
+The app only installs files that are signed with both of the project's
 update keys, for the version that was announced. One key is Ed25519, and the
 other SLH-DSA, which a quantum computer can't forge either. The most an agent can
 do is click the tray menu, and so install that release earlier.
@@ -155,12 +155,12 @@ again. Those that use the binary just go on.
 
 Every push to `main` and every pull request runs the `presubmit` GitHub
 Actions workflow. Its run page has four builds to download (and
-`anycomputer-macos-tests`, which only the workflow uses):
+`anycomputer-macos-tests` and `cli-windows`, which only the workflow uses):
 
-- `anycomputer-macos`: a universal (Apple Silicon + Intel) `.dmg`, the
-  same app as a `.tar.gz`, and the CLI.
-- `anycomputer-windows`: an x64 installer (`-setup.exe`) and the CLI.
-- `anycomputer-linux`: `.deb`, AppImage, and the CLI.
+- `anycomputer-macos`: a universal (Apple Silicon + Intel) `.dmg`, and the
+  same app as a `.tar.gz`.
+- `anycomputer-windows`: an x64 installer (`-setup.exe`).
+- `anycomputer-linux`: `.deb` and AppImage.
 - `anycomputer-mcpb`: the [extension for Claude Desktop](#claude-desktop).
 
 The macOS app is ad-hoc signed, not notarized, so macOS blocks the
@@ -409,10 +409,10 @@ server with the code that Claude Desktop uses for that, and takes a screenshot.
 CI runs it on macOS and Windows, with and without the app installed.
 
 `scripts/test-update.sh` builds an old and a new version and checks that the old
-app and CLI turn into the new ones: not while an agent is active, not with a
-changed file or only one valid signature, and without forgetting that control was
-paused. The CLI in the app has to turn into the new one too, even while it is
-running. The script needs `minisign` 2. CI runs it on macOS, Ubuntu and Windows.
+app, and the CLI in it, turn into the new ones, even while the CLI is running:
+not while an agent is active, not with a changed file or only one valid
+signature, not into an older version, and without forgetting that control was
+paused. The script needs `minisign` 2. CI runs it on macOS, Ubuntu and Windows.
 
 On macOS, the screen recording permission takes effect after the app
 restarts; the one to control the Mac takes effect immediately.

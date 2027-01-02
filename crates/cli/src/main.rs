@@ -3,13 +3,10 @@
 //! the desktop app, which it starts if needed. With `--standalone`, it controls
 //! the computer by itself, and so does `anycomputer http`, a headless server for
 //! clients that connect over Streamable HTTP.
-//! `anycomputer update` replaces the executable with the latest release, unless
-//! it is the one inside the app, which the app updates.
 //! `anycomputer extension` is for the extension for Claude Desktop.
 
 mod app;
 mod extension;
-mod update;
 #[cfg(any(windows, test))]
 mod windows_path;
 
@@ -53,8 +50,6 @@ enum Command {
         #[command(flatten)]
         options: Options,
     },
-    /// Update this executable to the latest release.
-    Update,
     /// Run the installed app's executable over stdin/stdout, for Claude Desktop's extension.
     #[command(hide = true)]
     Extension,
@@ -100,10 +95,9 @@ fn main() -> anyhow::Result<()> {
         extension::hand_over();
     }
 
-    // For every HTTP client, as `update` needs TLS. Fails only if there is one
-    // already. The downloads are public, so they don't need the post-quantum
-    // algorithms that this provider lacks; the one that has them needs more tools
-    // to build.
+    // The HTTP client only talks to the app, without TLS. But if it is built with
+    // TLS, as it is together with the app, it wants one of these all the same.
+    // Fails only if there is one already. Another one needs more tools to build.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 
@@ -151,7 +145,6 @@ async fn stop_signal() {
 
 async fn serve(cli: Cli) -> anyhow::Result<()> {
     let (transport, options) = match cli.command {
-        Some(Command::Update) => return update::run().await,
         #[cfg(windows)]
         Some(Command::WindowsPath { action }) => return windows_path::run(action),
         Some(Command::Http { port, token, options }) => (Transport::Http { port, token }, options),

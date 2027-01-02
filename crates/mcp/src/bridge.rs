@@ -298,8 +298,8 @@ mod tests {
 
     impl FakeApp {
         fn new(name: &str) -> Self {
-            // When built together with `anycomputer update`, the HTTP client has
-            // TLS, and wants this even where it doesn't use it.
+            // When another crate in the same build gives the HTTP client TLS, it
+            // wants this even where it doesn't use it.
             #[allow(deprecated)]
             let _ = rustls::crypto::ring::default_provider().install_default();
             let token_file = std::env::temp_dir().join(format!("anycomputer-bridge-{name}-{}", std::process::id()));
