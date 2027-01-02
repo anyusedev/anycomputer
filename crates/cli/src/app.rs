@@ -18,8 +18,9 @@ pub fn app() -> anyhow::Result<App> {
     Ok(App { port: APP_PORT, token_file, start: Arc::new(start) })
 }
 
-/// The app's executable, which is next to this one.
-fn executable() -> Option<PathBuf> {
+/// The app's executable, if this one is installed as a part of the app. It is then
+/// next to this one on every system.
+pub fn executable() -> Option<PathBuf> {
     // For the end-to-end tests, which build the two apart.
     #[cfg(debug_assertions)]
     if let Some(app) = std::env::var_os("ANYCOMPUTER_APP") {
@@ -38,7 +39,7 @@ fn executable() -> Option<PathBuf> {
         return Some(image.into());
     }
     let app = this.with_file_name(format!("anycomputer-app{}", std::env::consts::EXE_SUFFIX));
-    app.exists().then_some(app)
+    app.is_file().then_some(app)
 }
 
 fn start() -> Result<(), String> {

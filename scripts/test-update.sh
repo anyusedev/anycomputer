@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Test updating end to end on this system: build the app and the CLI in an old
 # and a new version, serve the new one from this machine, and check that the old
-# ones turn into it. The update keys have changed since the old version, so it
-# has to install the version in between first. It uses throwaway keys, and needs minisign 2 and a desktop
+# ones turn into it, and so does the CLI inside the app. The update keys have
+# changed since the old version, so it has to install the version in between first. It uses throwaway keys, and needs minisign 2 and a desktop
 # (on Linux, an X server). Don't run it while anycomputer is running: it uses the same port
 # and, except on Linux, the same data folder.
 set -euo pipefail
@@ -17,7 +17,6 @@ work=$(cd "$(mktemp -d)" && pwd -P)
 release=$work/release
 . scripts/update-keys-lib.sh
 cp Cargo.toml Cargo.lock "$work"
-tauri() { npx -y @tauri-apps/cli@2 "$@"; }
 
 case $(uname -s) in
   Darwin) os=macos ;;
@@ -32,7 +31,7 @@ cleanup() {
     windows) taskkill //F //IM anycomputer-app.exe >/dev/null 2>&1 || true ;;
     *) pkill -x anycomputer-app || true ;;
   esac
-  kill "${web:-}" 2>/dev/null || true
+  kill "${web:-}" $(cat "$work/input" "$work/new-input" "$work/other-input" 2>/dev/null) 2>/dev/null || true
   # `build` changes the version in these.
   cp "$work/Cargo.toml" "$work/Cargo.lock" .
   [ $status = 0 ] || { echo "--- app log"; cat "$work/app.log" 2>/dev/null; }
@@ -59,9 +58,8 @@ build() { # <version> <name of the keys that it accepts> <folder for the package
   sed "s/^version = \".*\"$/version = \"$1\"/" "$work/Cargo.toml" > Cargo.toml
   rm -rf target/release/bundle
   case $os in macos) bundles=app ;; linux) bundles=appimage ;; windows) bundles=nsis ;; esac
-  (cd app && tauri build --bundles "$bundles" --config "$config")
-  cargo build --release -p anycomputer-cli
-  scripts/package.sh target/release "target/release/anycomputer$([ $os != windows ] || echo .exe)" "$3"
+  scripts/build-app.sh --bundles "$bundles" --config "$config"
+  scripts/package.sh target/release "target/app-binary/anycomputer$([ $os != windows ] || echo .exe)" "$3"
 }
 
 sign_packages() { # <version> <name of the keys to sign with> <folder> <address>
@@ -166,22 +164,37 @@ grep "is signed as .* $new, not .* 100.0.0" "$work/error"
 cp "$work/new.json" "$release/$new_latest"
 
 echo "--- App"
+user_path() { # Windows only
+  { reg query 'HKCU\Environment' //v Path 2>/dev/null || true; } | tr -d '\r' | sed -n 's/^ *Path  *REG_[A-Z_]*  *//p' | sed 's/;$//'
+}
 mkdir "$work/app"
+# `binary` is the CLI inside the app.
 case $os in
   macos)
     tar -xzf "$work/old/anycomputer-macos.app.tar.gz" -C "$work/app"
     app=$work/app/anycomputer.app/Contents/MacOS/anycomputer-app
+    binary=$work/app/anycomputer.app/Contents/MacOS/anycomputer
     data="$HOME/Library/Application Support/dev.anyuse.anycomputer" ;;
   linux)
     app=$work/app/anycomputer.AppImage
+    binary=$app
     cp "$work/old/anycomputer-linux-x86_64.AppImage" "$app"
     export XDG_DATA_HOME=$work/data
     data=$work/data/dev.anyuse.anycomputer ;;
   windows)
+    path_before=$(user_path)
     "$work/old/anycomputer-windows-x86_64-setup.exe" //S
     app=$LOCALAPPDATA/anycomputer/anycomputer-app.exe
-    data=$APPDATA/dev.anyuse.anycomputer ;;
+    binary=$LOCALAPPDATA/anycomputer/anycomputer.exe
+    data=$APPDATA/dev.anyuse.anycomputer
+    user_path | grep -F '\anycomputer'
+    [ "$(user_path)" = "${path_before:+$path_before;}$(cygpath -w "$LOCALAPPDATA/anycomputer")" ] ;;
 esac
+"$binary" --version | grep -F "$old"
+# Only the app updates it.
+if "$binary" update 2> "$work/error"; then echo "the CLI replaced itself inside the app" >&2; exit 1; fi
+grep "part of the anycomputer app" "$work/error"
+"$binary" --version | grep -F "$old"
 
 mcp() { # <method> <params>; prints the reply, if the app answers
   curl -s --max-time 10 http://127.0.0.1:8765/mcp -H "Authorization: Bearer $(cat "$data/token")" \
@@ -246,10 +259,67 @@ cp "$work/good.json" "$latest"
 
 # Once no agent is active, it becomes the new version, by way of the one that
 # changed the keys. Control was paused before, so it still is.
+# An AI tool has the CLI open all the while, which neither stops the update nor gets
+# stopped by it. Afterwards, it still reaches the app.
+requests() { # <process to stop with>
+  echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}'
+  echo '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+  until [ -e "$work/updated" ]; do kill -0 "$1" 2>/dev/null || return 0; sleep 1; done
+  echo '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"computer_cursor_position","arguments":{}}}'
+}
+expect_paused() { # <output of the CLI>: wait for the app's answer to the tool call
+  for _ in $(seq 40); do
+    if grep '"id":2.*paused' "$1"; then return; fi
+    sleep 1
+  done
+  cat "$1"
+  return 1
+}
+(sleep 900 & echo $! > "$work/input"; requests $!; wait) | "$binary" stdio > "$work/server.log" 2>&1 &
+server=$!
+if [ $os = windows ]; then
+  # The person took the folder off the PATH, which updates have to respect.
+  "$binary" windows-path remove
+  [ "$(user_path)" = "$path_before" ]
+fi
 echo '{"paused": true}' > "$data/settings.json"
 "$app" > "$work/app.log" 2>&1 &
 connect "$new"
 grep "Installing.*$change" "$work/app.log"
 act > "$work/reply"
 grep -i "paused" "$work/reply"
+"$binary" --version | grep -F "$new"
+touch "$work/updated"
+expect_paused "$work/server.log"
+kill -0 $server
+if [ $os = macos ]; then codesign --verify --strict --deep "$work/app/anycomputer.app"; fi
 echo "Updated from $old to $new by way of $change, and still paused."
+
+# If the app isn't running, the CLI inside it starts it.
+stop_app
+(sleep 900 & echo $! > "$work/new-input"; requests $!; wait) | "$binary" stdio > "$work/new-server.log" 2>&1 &
+expect_paused "$work/new-server.log"
+connect "$new"
+echo "Started by the CLI."
+
+if [ $os = windows ]; then
+  [ "$(user_path)" = "$path_before" ]
+  "$binary" windows-path add
+  user_path | grep -F '\anycomputer'
+  # Somebody else's copy, such as the one in the extension for Claude Desktop.
+  (sleep 900 & echo $! > "$work/other-input"; wait) | "$cli" stdio > /dev/null 2>&1 &
+  other=$!
+  # It also has to stop the app and the CLI that are running.
+  "$LOCALAPPDATA/anycomputer/uninstall.exe" //S
+  # It goes on in the background.
+  for _ in $(seq 60); do
+    [ -d "$LOCALAPPDATA/anycomputer" ] || break
+    sleep 1
+  done
+  if ls "$LOCALAPPDATA/anycomputer"; then echo "the uninstaller left files behind" >&2; exit 1; fi
+  [ "$(user_path)" = "$path_before" ]
+  if kill -0 $server 2>/dev/null; then echo "the CLI still runs after uninstalling" >&2; exit 1; fi
+  kill -0 $other
+  kill $other
+  echo "Uninstalled."
+fi

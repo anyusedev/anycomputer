@@ -1,6 +1,7 @@
 //! `anycomputer update`: replace this executable with the one from the latest
 //! release, after checking that it was signed with our two update keys for that
-//! version. The app uses the same keys.
+//! version. The app uses the same keys. The copy inside the app only gets
+//! updated with the app.
 
 use std::io::Write;
 use std::path::Path;
@@ -10,11 +11,19 @@ use anycomputer_release::{KEYS, Latest, verify};
 use anyhow::{Context, bail};
 use semver::Version;
 
+use crate::app;
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// The longest wait for more data.
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub async fn run() -> anyhow::Result<()> {
+    if app::executable().is_some() {
+        // Replacing it would also break the app's signature on macOS.
+        bail!(
+            "this is part of the anycomputer app, which updates it: open the app and choose Check for updates in its tray menu"
+        );
+    }
     let keys = KEYS.context("this build can't update itself, as it isn't from a release")?;
     let current: Version = env!("CARGO_PKG_VERSION").parse()?;
 

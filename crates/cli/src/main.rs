@@ -3,10 +3,13 @@
 //! the desktop app, which it starts if needed. With `--standalone`, it controls
 //! the computer by itself, and so does `anycomputer http`, a headless server for
 //! clients that connect over Streamable HTTP.
-//! `anycomputer update` replaces the executable with the latest release.
+//! `anycomputer update` replaces the executable with the latest release, unless
+//! it is the one inside the app, which the app updates.
 
 mod app;
 mod update;
+#[cfg(any(windows, test))]
+mod windows_path;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -50,6 +53,10 @@ enum Command {
     },
     /// Update this executable to the latest release.
     Update,
+    /// Put this executable's folder on the PATH, or take it off. For the installer.
+    #[cfg(windows)]
+    #[command(hide = true)]
+    WindowsPath { action: windows_path::Action },
 }
 
 /// How to control the computer without the app.
@@ -137,6 +144,8 @@ async fn stop_signal() {
 async fn serve(cli: Cli) -> anyhow::Result<()> {
     let (transport, options) = match cli.command {
         Some(Command::Update) => return update::run().await,
+        #[cfg(windows)]
+        Some(Command::WindowsPath { action }) => return windows_path::run(action),
         Some(Command::Http { port, token, options }) => (Transport::Http { port, token }, options),
         Some(Command::Stdio { standalone: true, options }) => (Transport::Stdio, options),
         Some(Command::Stdio { standalone: false, options }) => return bridge(options).await,
