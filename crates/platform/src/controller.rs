@@ -1,10 +1,11 @@
 //! The safety layer: pause/resume, human-takeover detection, and an audit
 //! stream of every action for the UI and logs.
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use anycomputer_record::{Event as Entry, Record};
 use serde::Serialize;
 use tokio::sync::broadcast;
 
@@ -47,6 +48,7 @@ pub struct Controller {
     next_id: AtomicU64,
     events: broadcast::Sender<Event>,
     activity: Mutex<Activity>,
+    record: Option<Arc<Record>>,
 }
 
 /// What agents are doing, for a restart that must not interrupt them.
@@ -79,6 +81,24 @@ impl Controller {
             next_id: AtomicU64::new(1),
             events,
             activity: Mutex::new(Activity { running: 0, idle_since: Instant::now(), held: None }),
+            record: None,
+        }
+    }
+
+    /// Keep a record on disk. An action that it can't take is refused.
+    pub fn with_record(mut self, record: Arc<Record>) -> Self {
+        self.record = Some(record);
+        self
+    }
+
+    pub(crate) fn recorder(&self) -> Option<&Record> {
+        self.record.as_deref()
+    }
+
+    /// Note something that has already happened.
+    fn note(&self, entry: Entry) {
+        if let Some(Err(e)) = self.recorder().map(|r| r.add(&entry)) {
+            tracing::error!("can't add to the record: {e}");
         }
     }
 
@@ -127,6 +147,11 @@ impl Controller {
         if !self.paused.swap(true, Ordering::SeqCst) {
             tracing::warn!(?reason, "agent control paused");
             let _ = self.events.send(Event::Paused { at_ms: now_ms(), reason });
+            let reason = match reason {
+                PauseReason::User => "user",
+                PauseReason::Takeover => "takeover",
+            };
+            self.note(Entry::Paused { reason: reason.into() });
         }
     }
 
@@ -136,6 +161,7 @@ impl Controller {
         if self.paused.swap(false, Ordering::SeqCst) {
             tracing::info!("agent control resumed");
             let _ = self.events.send(Event::Resumed { at_ms: now_ms() });
+            self.note(Entry::Resumed);
         }
     }
 

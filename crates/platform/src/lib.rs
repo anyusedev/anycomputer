@@ -19,6 +19,7 @@ mod input;
 mod keys;
 mod local;
 mod os;
+mod recording;
 mod screen;
 
 pub use controller::{Controller, Event, Outcome, PauseReason};

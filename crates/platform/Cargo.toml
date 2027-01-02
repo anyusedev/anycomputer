@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 anycomputer-protocol.workspace = true
+anycomputer-record.workspace = true
 async-trait.workspace = true
 enigo.workspace = true
 image.workspace = true

@@ -4,16 +4,19 @@
 //! `anycomputer update` replaces the executable with the latest release, unless
 //! it is the one inside the app, which the app updates.
 
+mod record;
 mod update;
 #[cfg(any(windows, test))]
 mod windows_path;
 
 use std::net::{Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anycomputer_mcp::{ComputerUseServer, http};
 use anycomputer_platform::{Controller, DisplaySelector, LocalComputer, ScreenshotBounds};
+use anycomputer_record::{Event, Record};
 use clap::{Parser, Subcommand};
 use rmcp::ServiceExt;
 use tokio_util::sync::CancellationToken;
@@ -38,6 +41,12 @@ struct Cli {
     /// Don't pause when the pointer is moved by someone else between actions.
     #[arg(long, global = true, env = "ANYCOMPUTER_NO_TAKEOVER_DETECTION")]
     no_takeover_detection: bool,
+    /// Prototype: add what agents do to this record, which `record new` made.
+    #[arg(long, global = true, env = "ANYCOMPUTER_RECORD")]
+    record: Option<PathBuf>,
+    /// Delete the record's pictures after this many days.
+    #[arg(long, global = true, default_value_t = 7)]
+    keep_pictures_days: u64,
 }
 
 #[derive(Subcommand)]
@@ -51,6 +60,11 @@ enum Command {
         /// Bearer token clients must send. Default: a fresh random one, printed at startup.
         #[arg(long, env = "ANYCOMPUTER_TOKEN")]
         token: Option<String>,
+    },
+    /// Prototype: a record of what agents did, that shows if anyone changed it.
+    Record {
+        #[command(subcommand)]
+        action: record::Action,
     },
     /// Update this executable to the latest release.
     Update,
@@ -118,6 +132,7 @@ async fn stop_signal() {
 
 async fn serve(cli: Cli) -> anyhow::Result<()> {
     let transport = match cli.command.unwrap_or(Command::Stdio) {
+        Command::Record { action } => return record::run(action),
         Command::Update => return update::run().await,
         #[cfg(windows)]
         Command::WindowsPath { action } => return windows_path::run(action),
@@ -126,11 +141,25 @@ async fn serve(cli: Cli) -> anyhow::Result<()> {
     };
     let display = cli.display.map_or(DisplaySelector::Primary, DisplaySelector::Index);
     let bounds = ScreenshotBounds { max_width: cli.max_width, max_height: cli.max_height };
-    let controller = Arc::new(Controller::new(!cli.no_takeover_detection));
+    let mut controller = Controller::new(!cli.no_takeover_detection);
+    let record = match &cli.record {
+        Some(dir) => {
+            let keep = Duration::from_secs(cli.keep_pictures_days * 24 * 60 * 60);
+            let record = Arc::new(Record::open(dir)?.keep_pictures_for(keep));
+            record.add(&Event::Started { version: env!("CARGO_PKG_VERSION").into() })?;
+            controller = controller.with_record(record.clone());
+            Some(record)
+        }
+        None => None,
+    };
+    let controller = Arc::new(controller);
     let computer = Arc::new(LocalComputer::new(display, bounds, controller, None));
     let server = ComputerUseServer::new(computer.clone());
     let result = serve_over(transport, server).await;
     computer.close();
+    if let Some(record) = record {
+        record.add(&Event::Stopped)?;
+    }
     result
 }
 

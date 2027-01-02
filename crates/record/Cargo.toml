@@ -1,0 +1,16 @@
+[package]
+name = "anycomputer-record"
+description = "A record of what agents did, with pictures, that shows if anyone changed it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+base64.workspace = true
+ed25519-dalek = "3.0.0"
+getrandom.workspace = true
+hpke = { version = "0.15.3", default-features = false, features = ["nistp", "aes", "alloc", "hkdfsha2", "getrandom"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11.3"
+thiserror.workspace = true

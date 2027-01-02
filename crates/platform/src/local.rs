@@ -17,6 +17,7 @@ use crate::controller::{self, Controller};
 use crate::input::Input;
 use crate::keys;
 use crate::os::{Current, Os};
+use crate::recording::Recording;
 use crate::screen::{DisplaySelector, Screen, ScreenshotBounds};
 use crate::{Error, audit};
 
@@ -191,30 +192,64 @@ impl LocalComputer {
         };
         let _running = match self.controller.begin() {
             Ok(running) => running,
-            Err(e) => {
-                self.controller.record(name, detail, controller::Outcome::Blocked(e.to_string()));
-                return Err(e);
-            }
+            Err(e) => return self.block(action.as_ref(), name, detail, e),
         };
         let pointer = self.input.location().await.ok();
         if let Err(e) = self.controller.admit(pointer) {
-            self.controller.record(name, detail, controller::Outcome::Blocked(e.to_string()));
-            return Err(e);
+            return self.block(action.as_ref(), name, detail, e);
+        }
+        let mut recording = Recording::default();
+        if let Some(record) = self.controller.recorder() {
+            let pointer = pointer.and_then(|(x, y)| self.screen.map().ok()?.locate(x, y));
+            let before = action.as_ref().is_some_and(audit::uses_input).then(|| self.screen.peek());
+            // Taking the picture may have taken a while.
+            if let Err(e) = self.controller.admit(self.input.location().await.ok()) {
+                return self.block(action.as_ref(), name, detail, e);
+            }
+            recording = match Recording::start(record, action.as_ref(), pointer, before) {
+                Ok(recording) => recording,
+                Err(e) => {
+                    self.controller.record(name, detail, controller::Outcome::Blocked(e.to_string()));
+                    return Err(e);
+                }
+            };
         }
         let moves_pointer = action.as_ref().is_some_and(moves_pointer);
-        let mut cancelled = Cancelled { controller: &self.controller, name, detail: Some(detail), moves_pointer };
+        let mut cancelled =
+            Cancelled { recording, controller: &self.controller, name, detail: Some(detail), moves_pointer };
         let result = self.run(action).await;
         let outcome = match &result {
             Ok(_) => controller::Outcome::Ok,
             Err(e) => controller::Outcome::Failed(e.to_string()),
         };
         self.controller.record(name, cancelled.detail.take().unwrap_or_default(), outcome);
+        cancelled.recording.finish(&result);
+        result
+    }
+
+    /// Note an action that was refused before it began.
+    fn block(
+        &self,
+        action: Option<&Action>,
+        name: &'static str,
+        detail: String,
+        error: Error,
+    ) -> Result<Outcome, Error> {
+        self.controller.record(name, detail, controller::Outcome::Blocked(error.to_string()));
+        let result = Err(error);
+        if let Some(record) = self.controller.recorder() {
+            match Recording::start(record, action, None, None) {
+                Ok(mut recording) => recording.finish(&result),
+                Err(e) => tracing::error!("{e}"),
+            }
+        }
         result
     }
 }
 
 /// Records an action that is dropped halfway, unless its detail was taken.
 struct Cancelled<'a> {
+    recording: Recording<'a>,
     controller: &'a Controller,
     name: &'static str,
     detail: Option<String>,
@@ -229,6 +264,7 @@ impl Drop for Cancelled<'_> {
                 self.controller.forget_pointer();
             }
             self.controller.record(self.name, detail, controller::Outcome::Failed("cancelled".into()));
+            self.recording.cancelled();
         }
     }
 }

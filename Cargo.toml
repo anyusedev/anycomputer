@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/protocol", "crates/platform", "crates/mcp", "crates/release", "crates/cli", "app/src-tauri"]
+members = ["crates/protocol", "crates/platform", "crates/record", "crates/mcp", "crates/release", "crates/cli", "app/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -30,4 +30,5 @@ xcap = "0.9"
 anycomputer-mcp = { path = "crates/mcp" }
 anycomputer-platform = { path = "crates/platform" }
 anycomputer-protocol = { path = "crates/protocol" }
+anycomputer-record = { path = "crates/record" }
 anycomputer-release = { path = "crates/release" }

@@ -29,6 +29,7 @@ tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+anycomputer-record.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 self-replace = "1.5"

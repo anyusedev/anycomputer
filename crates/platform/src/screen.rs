@@ -184,24 +184,36 @@ impl Screen {
         let monitor = self.monitor()?;
         let raw = monitor.capture_image().map_err(Error::capture)?;
         let map = self.map_for(&monitor, Some((raw.width(), raw.height())))?;
-        *self.last_map.lock().unwrap() = Some(map);
         Ok((raw, map))
     }
 
     pub fn screenshot(&self) -> Result<Image, Error> {
+        let (image, map) = self.capture()?;
+        *self.last_map.lock().unwrap() = Some(map);
+        Ok(image)
+    }
+
+    /// The same image, but not for the agent: its coordinates still refer to
+    /// the last one that it got.
+    pub fn peek(&self) -> Result<Image, Error> {
+        Ok(self.capture()?.0)
+    }
+
+    fn capture(&self) -> Result<(Image, ScreenMap), Error> {
         let (raw, map) = self.capture_raw()?;
         let img = if (raw.width(), raw.height()) == (map.shot_width, map.shot_height) {
             raw
         } else {
             imageops::resize(&raw, map.shot_width, map.shot_height, FilterType::Triangle)
         };
-        encode(&img)
+        Ok((encode(&img)?, map))
     }
 
     /// Full-resolution crop of a screenshot-space region, scaled to fit the
     /// screenshot bounds. Coordinates for later actions stay in screenshot space.
     pub fn zoom(&self, region: [i32; 4]) -> Result<Image, Error> {
         let (raw, map) = self.capture_raw()?;
+        *self.last_map.lock().unwrap() = Some(map);
         let (x, y, w, h) = map.to_physical_rect(region)?;
         let crop = imageops::crop_imm(&raw, x, y, w, h).to_image();
         let (tw, th) = fit_within((w, h), self.bounds);
