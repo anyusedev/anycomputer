@@ -11,7 +11,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # An exact version.
+  # An exact version, for scripts/build-app.sh.
   TAURI: npx -y @tauri-apps/cli@2.13.1
 
 # Only GitHub's own actions, and no caches, so that nobody else's code or
@@ -28,13 +28,9 @@ jobs:
           # Installed copies only accept updates signed with the other halves of these.
           . scripts/update-keys-lib.sh
           export_build_keys
-          (cd app && $TAURI build --bundles app --target universal-apple-darwin -- --locked)
-          for arch in aarch64 x86_64; do
-            cargo build --release --locked -p anycomputer-cli --target $arch-apple-darwin
-          done
-          lipo -create -output anycomputer target/{aarch64,x86_64}-apple-darwin/release/anycomputer
+          scripts/build-app.sh --bundles app --target universal-apple-darwin -- --locked
           # An archive, as an artifact doesn't keep the permissions of files.
-          tar -czf unsigned.tar.gz anycomputer -C target/universal-apple-darwin/release/bundle/macos anycomputer.app
+          tar -czf unsigned.tar.gz -C target/universal-apple-darwin/release/bundle/macos anycomputer.app
       - uses: actions/upload-artifact@v4
         with:
           name: unsigned-macos
@@ -56,9 +52,8 @@ jobs:
           # Installed copies only accept updates signed with the other halves of these.
           . scripts/update-keys-lib.sh
           export_build_keys
-          (cd app && $TAURI build --bundles deb,appimage -- --locked)
-          cargo build --release --locked -p anycomputer-cli
-          scripts/package.sh target/release target/release/anycomputer packages
+          scripts/build-app.sh --bundles deb,appimage -- --locked
+          scripts/package.sh target/release target/app-binary/anycomputer packages
       - uses: actions/upload-artifact@v4
         with:
           name: packages-linux
@@ -79,9 +74,8 @@ jobs:
           # Installed copies only accept updates signed with the other halves of these.
           . scripts/update-keys-lib.sh
           export_build_keys
-          (cd app && $TAURI build --bundles nsis -- --locked)
-          cargo build --release --locked -p anycomputer-cli
-          scripts/package.sh target/release target/release/anycomputer.exe packages
+          scripts/build-app.sh --bundles nsis -- --locked
+          scripts/package.sh target/release target/app-binary/anycomputer.exe packages
       - uses: actions/upload-artifact@v4
         with:
           name: packages-windows

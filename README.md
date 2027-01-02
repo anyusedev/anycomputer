@@ -15,7 +15,7 @@ your own agent.
 | `crates/protocol` | The protocol between the two layers below: a protobuf schema and the Rust types generated from it |
 | `crates/platform` | Platform layer: screen capture, mouse and keyboard on each OS, plus the pause/takeover controller and audit events |
 | `crates/mcp` | MCP layer: the tools and the HTTP transport |
-| `crates/cli` | `anycomputer` binary: headless server over stdio or HTTP |
+| `crates/cli` | `anycomputer` binary: headless server over stdio or HTTP. It is [inside the app](#the-anycomputer-command) too |
 | `app/src-tauri` | Desktop app: tray menu, pause hotkey, HTTP server, window with connection details and a live activity log |
 | `app/ui` | The app window (plain HTML/JS, no build step) |
 | `mcpb` | The manifest of the [extension for Claude Desktop](#claude-desktop), which starts the CLI |
@@ -104,6 +104,21 @@ Remote access (an agent in the cloud) should go through an authenticated
 tunnel or relay in front of the loopback server. Never bind a public
 interface.
 
+## The `anycomputer` command
+
+The app has the `anycomputer` binary in it, so the two are always the same
+version. AI tools can start it from there:
+
+| System | Where it is | To use it in a terminal |
+|---|---|---|
+| macOS | `/Applications/anycomputer.app/Contents/MacOS/anycomputer` | `sudo mkdir -p /usr/local/bin && sudo ln -s /Applications/anycomputer.app/Contents/MacOS/anycomputer /usr/local/bin/anycomputer` |
+| Windows | `%LOCALAPPDATA%\anycomputer\anycomputer.exe`, unless you chose another folder | The installer adds the folder to your PATH. Open a new terminal |
+| Linux, `.deb` | `/usr/bin/anycomputer` | Nothing to do |
+| Linux, AppImage | In the AppImage, which passes arguments on to it: `/path/to/anycomputer.AppImage stdio` | `mkdir -p ~/.local/bin && ln -s /path/to/anycomputer.AppImage ~/.local/bin/anycomputer`. Without arguments, it starts the app |
+
+Servers that are running when the app updates keep the old version until your MCP
+client starts them again.
+
 ## Updates
 
 The app and the CLI from a [release](https://github.com/anyusedev/anycomputer/releases)
@@ -115,8 +130,9 @@ can update themselves. The builds in the next section can't.
   menu. The same menu can check, or update right away. Updates to the `.deb`
   package wait for you, as they need your password, and so do updates to a Mac
   app that your account may not change.
-- **CLI**: run `anycomputer update`. Servers that are already running keep the
-  old version until your MCP client starts them again.
+- **CLI**: the one in the app updates with it. If you downloaded it on its own, run
+  `anycomputer update`. Servers that are already running keep the old version
+  until your MCP client starts them again.
 
 - **Extension for Claude Desktop**: it doesn't update itself. Install the
   `.mcpb` file of the new release over it.
@@ -179,8 +195,11 @@ Bundled app (`.app`/`.dmg` on macOS, an installer on Windows,
 `.deb`/AppImage on Linux):
 
 ```bash
-cd app && npx @tauri-apps/cli@2 build
+scripts/build-app.sh
 ```
+
+It builds the `anycomputer` binary first and puts it in. Plain `tauri build` leaves
+it out. Arguments such as `--bundles deb` go to `tauri build`.
 
 Headless server:
 
@@ -305,6 +324,9 @@ url = "http://127.0.0.1:8765/mcp"
 bearer_token_env_var = "ANYCOMPUTER_TOKEN"
 ```
 
+`/path/to/anycomputer` is the [one in the app](#the-anycomputer-command), or one
+that you built or downloaded on its own.
+
 In stdio mode each client starts its own server process, so the app's pause
 button and log don't cover it. Use the app over HTTP to get those.
 
@@ -374,7 +396,8 @@ CI runs it on macOS and Windows.
 `scripts/test-update.sh` builds an old and a new version and checks that the old
 app and CLI turn into the new ones: not while an agent is active, not with a
 changed file or only one valid signature, and without forgetting that control was
-paused. It needs `minisign` 2. CI runs it on macOS, Ubuntu and Windows.
+paused. The CLI in the app has to turn into the new one too, even while it is
+running. The script needs `minisign` 2. CI runs it on macOS, Ubuntu and Windows.
 
 On macOS, the screen recording permission takes effect after the app
 restarts; the one to control the Mac takes effect immediately.
@@ -384,9 +407,9 @@ restarts; the one to control the Mac takes effect immediately.
 1. Raise `version` in `Cargo.toml` and merge that.
 2. Run the [release workflow](https://github.com/anyusedev/anycomputer/actions/workflows/release.yml)
    on `main`. Once it has built everything, approve the `sign` job. That signs
-   and notarizes the Mac app and CLI, puts the CLI into the extension for Claude
-   Desktop, signs the other packages with the update keys, checks them, and
-   drafts a release.
+   and notarizes the Mac app and the CLI in it, puts the CLI into the extension
+   for Claude Desktop, signs the other packages with the update keys, checks
+   them, and drafts a release.
 3. Try the draft's files, then publish it. Installed copies update to it from
    then on.
 

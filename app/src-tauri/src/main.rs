@@ -285,7 +285,29 @@ fn exit_on_sigterm(app: AppHandle) {
     });
 }
 
+/// An AppImage only starts the app, so this is how to get at the `anycomputer`
+/// binary in it: `anycomputer.AppImage stdio` is the same as `anycomputer stdio`.
+/// Returns only if that isn't what was asked for.
+#[cfg(target_os = "linux")]
+fn hand_over_to_binary() {
+    use std::os::unix::process::CommandExt;
+    use tauri::utils::{config::BundleType, platform::bundle_type};
+
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.is_empty() || bundle_type() != Some(BundleType::AppImage) {
+        return;
+    }
+    let error = match std::env::current_exe() {
+        Ok(app) => std::process::Command::new(app.with_file_name("anycomputer")).args(args).exec(),
+        Err(e) => e,
+    };
+    eprintln!("can't start the anycomputer binary: {error}");
+    std::process::exit(1);
+}
+
 fn main() {
+    #[cfg(target_os = "linux")]
+    hand_over_to_binary();
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();
