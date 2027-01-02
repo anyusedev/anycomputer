@@ -6,7 +6,11 @@
 #
 # Needs TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD.
 set -euo pipefail
-version=$1 folder=$2 address=$3
+version=$1 folder=$(cd "$2" && pwd) address=$3
+# npx would rather run a copy of the package from around the current folder, or
+# from a folder above it that looks like a project. So this is a project itself.
+cd "$(mktemp -d)"
+echo '{}' > package.json
 
 package() { # <file> <platform>...; skipped if there is no such file
   local file=$1 platform

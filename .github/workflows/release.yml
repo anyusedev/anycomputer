@@ -1,48 +1,23 @@
 name: release
 
-# Builds the version in Cargo.toml from main, signs it, and drafts a GitHub
-# release. Publishing the draft is what makes installed copies update to it.
-# See "Release a version" in README.md.
+# Builds the packages of a release. It signs nothing: no key is on GitHub.
+# scripts/release.sh signs them on a Mac and drafts the release. See "Release a
+# version" in README.md.
 on:
   workflow_dispatch:
-
-concurrency: release
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
-  # An exact version, as it handles the signing keys. Also in scripts/sign-packages.sh.
+  # An exact version. Also in scripts/sign-packages.sh.
   TAURI: npx -y @tauri-apps/cli@2.13.1
-  # The public half of the update key. Installed copies only accept updates that
-  # were signed with the other half.
-  ANYCOMPUTER_UPDATE_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
 
 # Only GitHub's own actions, and no caches, so that nobody else's code or
 # another branch's build gets into a release.
 jobs:
-  version:
-    runs-on: ubuntu-24.04
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-      - id: version
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Run this on main."; exit 1; }
-          [ -n "$ANYCOMPUTER_UPDATE_KEY" ] || { echo "::error::The variable UPDATE_PUBLIC_KEY is not set."; exit 1; }
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" >/dev/null 2>&1; then
-            echo "::error::Version $version is already released. Raise it in Cargo.toml first."
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
   macos:
-    needs: version
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -50,103 +25,28 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal -t aarch64-apple-darwin -t x86_64-apple-darwin
           rustup default stable
+          # Installed copies only accept updates signed with the other half of it.
+          ANYCOMPUTER_UPDATE_KEY=$(tr -d '\r' < scripts/update-key.pub)
+          export ANYCOMPUTER_UPDATE_KEY
           jq -n '{plugins: {updater: {pubkey: env.ANYCOMPUTER_UPDATE_KEY}}}' > "$RUNNER_TEMP/release.json"
-          (cd app && $TAURI build --no-bundle --target universal-apple-darwin --config "$RUNNER_TEMP/release.json" -- --locked)
+          (cd app && $TAURI build --bundles app --target universal-apple-darwin --config "$RUNNER_TEMP/release.json" -- --locked)
           for arch in aarch64 x86_64; do
             cargo build --release --locked -p anycomputer-cli --target $arch-apple-darwin
           done
-          mkdir cli
-          lipo -create -output cli/anycomputer target/{aarch64,x86_64}-apple-darwin/release/anycomputer
+          lipo -create -output anycomputer target/{aarch64,x86_64}-apple-darwin/release/anycomputer
+          mkdir unsigned
+          mv target/universal-apple-darwin/release/bundle/macos/anycomputer.app unsigned
+          version=$(plutil -extract CFBundleShortVersionString raw unsigned/anycomputer.app/Contents/Info.plist)
+          scripts/wrap-cli.sh anycomputer "$version" unsigned/anycomputer-cli.app
           # An archive, as an artifact doesn't keep the permissions of files.
-          tar -czf unsigned.tar.gz cli/anycomputer target/universal-apple-darwin/release/anycomputer-app
+          tar -czf unsigned.tar.gz -C unsigned anycomputer.app anycomputer-cli.app
       - uses: actions/upload-artifact@v4
         with:
           name: unsigned-macos
           path: unsigned.tar.gz
           if-no-files-found: error
 
-  # On another machine than the build, which runs code from many packages that
-  # could take the secrets.
-  macos-sign:
-    needs: macos
-    runs-on: macos-latest
-    environment: apple-signing
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: unsigned-macos
-          path: ${{ runner.temp }}/unsigned
-      # Only the two executables, so that the build can't bring along anything
-      # that would run here.
-      - run: |
-          cd "$RUNNER_TEMP/unsigned"
-          tar -xzf unsigned.tar.gz
-          take() { # <file>
-            # Also not through a folder that is a link.
-            if [ ! -f "$1" ] || [ "$(realpath "$1")" != "$(pwd -P)/$1" ]; then
-              echo "::error::$1 is not a file."
-              exit 1
-            fi
-            mkdir -p "$GITHUB_WORKSPACE/$(dirname "$1")"
-            install -m 755 "$1" "$GITHUB_WORKSPACE/$1"
-          }
-          take cli/anycomputer
-          take target/universal-apple-darwin/release/anycomputer-app
-          jq -n '{plugins: {updater: {pubkey: env.ANYCOMPUTER_UPDATE_KEY}}}' > "$RUNNER_TEMP/release.json"
-      - name: Sign and notarize
-        env:
-          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-          APPLE_API_KEY_PATH: ${{ runner.temp }}/notarization.p8
-        run: |
-          keychain=$RUNNER_TEMP/release.keychain-db
-          password=$(uuidgen)
-          # The machine is thrown away after the job, and with it these files.
-          base64 -d <<< "$CERTIFICATE" > "$RUNNER_TEMP/certificate.p12"
-          printf '%s\n' "$APPLE_API_KEY_P8" > "$APPLE_API_KEY_PATH"
-          security create-keychain -p "$password" "$keychain"
-          security set-keychain-settings -t 21600 "$keychain"
-          security unlock-keychain -p "$password" "$keychain"
-          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
-          security list-keychains -d user -s "$keychain" login.keychain-db
-          APPLE_SIGNING_IDENTITY=$(security find-identity -v -p codesigning "$keychain" \
-            | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -1)
-          [ -n "$APPLE_SIGNING_IDENTITY" ] || { echo "::error::No Developer ID Application certificate."; exit 1; }
-          export APPLE_SIGNING_IDENTITY
-
-          notarize() {
-            xcrun notarytool submit "$1" --wait --timeout 30m \
-              --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" | tee notarization.log
-            grep -q 'status: Accepted' notarization.log
-          }
-          # Signs and notarizes the app.
-          (cd app && $TAURI bundle --bundles app,dmg --target universal-apple-darwin --config "$RUNNER_TEMP/release.json")
-          bundle=target/universal-apple-darwin/release/bundle
-          notarize $bundle/dmg/*.dmg
-          xcrun stapler staple $bundle/dmg/*.dmg
-          codesign --force --options runtime --timestamp -s "$APPLE_SIGNING_IDENTITY" \
-            --identifier dev.anyuse.anycomputer.cli cli/anycomputer
-          ditto -c -k cli/anycomputer cli.zip
-          notarize cli.zip
-
-          # What Macs check before they open it, and keep the permissions for.
-          xcrun stapler validate $bundle/macos/anycomputer.app
-          spctl --assess --type execute --verbose=4 $bundle/macos/anycomputer.app
-          codesign --verify --strict --verbose=2 cli/anycomputer
-      - run: scripts/package.sh target/universal-apple-darwin/release cli/anycomputer packages
-      - uses: actions/upload-artifact@v4
-        with:
-          name: packages-macos
-          path: packages/*
-          if-no-files-found: error
-
   linux:
-    needs: version
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -158,6 +58,9 @@ jobs:
             libxdo-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libgbm-dev libegl-dev
           rustup toolchain install stable --profile minimal
           rustup default stable
+          # Installed copies only accept updates signed with the other half of it.
+          ANYCOMPUTER_UPDATE_KEY=$(tr -d '\r' < scripts/update-key.pub)
+          export ANYCOMPUTER_UPDATE_KEY
           jq -n '{plugins: {updater: {pubkey: env.ANYCOMPUTER_UPDATE_KEY}}}' > "$RUNNER_TEMP/release.json"
           (cd app && $TAURI build --bundles deb,appimage --config "$RUNNER_TEMP/release.json" -- --locked)
           cargo build --release --locked -p anycomputer-cli
@@ -169,7 +72,6 @@ jobs:
           if-no-files-found: error
 
   windows:
-    needs: version
     runs-on: windows-latest
     defaults:
       run:
@@ -180,6 +82,9 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          # Installed copies only accept updates signed with the other half of it.
+          ANYCOMPUTER_UPDATE_KEY=$(tr -d '\r' < scripts/update-key.pub)
+          export ANYCOMPUTER_UPDATE_KEY
           jq -n '{plugins: {updater: {pubkey: env.ANYCOMPUTER_UPDATE_KEY}}}' > release.json
           (cd app && $TAURI build --bundles nsis --config ../release.json -- --locked)
           cargo build --release --locked -p anycomputer-cli
@@ -189,40 +94,3 @@ jobs:
           name: packages-windows
           path: packages/*
           if-no-files-found: error
-
-  # Apart from the builds, so that the update key is only on a machine that
-  # builds nothing.
-  draft:
-    needs: [version, macos-sign, linux, windows]
-    runs-on: ubuntu-24.04
-    environment: release
-    permissions:
-      contents: write
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: packages-*
-          path: packages
-          merge-multiple: true
-      - name: Sign
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.UPDATE_PRIVATE_KEY_PASSWORD }}
-        run: |
-          scripts/sign-packages.sh "$VERSION" packages \
-            "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION"
-          # One for each system and processor, for the app and for the CLI.
-          jq -e '.platforms | length == 9' packages/latest.json
-      - name: Check that installed copies will accept it
-        run: |
-          sudo apt-get update && sudo apt-get install -y minisign
-          scripts/verify-packages.sh "$VERSION" packages
-      - name: Draft the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "v$VERSION" packages/* --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
-            --title "anycomputer $VERSION" --generate-notes
