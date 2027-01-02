@@ -347,6 +347,7 @@ impl ServerHandler for ComputerUseServer {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Mutex;
 
     use anycomputer_protocol::v1::error::Code;
@@ -523,5 +524,52 @@ mod tests {
         assert_eq!(result["content"][0]["text"], "OK");
         let (_, result) = call(done(), "computer_wait", json!({"duration": 31})).await;
         assert_eq!(result["isError"], true);
+    }
+
+    const README: &str = include_str!("../../../README.md");
+
+    /// The rows of the README's table with this first column: the names in
+    /// backticks in the first two cells.
+    fn readme_table(first_column: &str) -> Vec<[Vec<&'static str>; 2]> {
+        let names = |cell: &'static str| cell.split('`').skip(1).step_by(2).collect();
+        let table = README.lines().skip_while(|line| !line.starts_with(&format!("| {first_column} |")));
+        let rows = table.skip(2).take_while(|line| line.starts_with('|'));
+        rows.map(|row| {
+            let mut cells = row.split('|').skip(1);
+            [names(cells.next().unwrap()), names(cells.next().unwrap())]
+        })
+        .collect()
+    }
+
+    /// If this fails, change the README to match the code.
+    #[test]
+    fn readme_lists_the_tools() {
+        let in_readme: BTreeMap<_, BTreeSet<_>> = readme_table("Tool")
+            .into_iter()
+            .flat_map(|[tools, inputs]| tools.into_iter().map(move |tool| (tool.to_string(), inputs.clone())))
+            .map(|(tool, inputs)| (tool, inputs.into_iter().map(String::from).collect()))
+            .collect();
+        let tools = ComputerUseServer::tool_router().list_all();
+        let in_code = tools.iter().map(|tool| {
+            let required = tool.input_schema.get("required").and_then(Value::as_array);
+            let is_required = |name: &String| required.is_some_and(|r| r.iter().any(|n| n == name));
+            let inputs = tool.input_schema.get("properties").and_then(Value::as_object).into_iter().flatten();
+            let inputs = inputs.map(|(name, _)| if is_required(name) { name.clone() } else { format!("{name}?") });
+            (tool.name.to_string(), inputs.collect())
+        });
+        assert_eq!(in_readme, in_code.collect());
+
+        let (_, example) = README.split_once("```json").unwrap();
+        let example: Value = serde_json::from_str(example.split_once("```").unwrap().0).unwrap();
+        let tool = tools.iter().find(|tool| example["name"] == *tool.name).expect("the example is one of the tools");
+        let tool = serde_json::to_value(tool).unwrap();
+        assert_eq!(example, tool, "the README should have:\n{}", serde_json::to_string_pretty(&tool).unwrap());
+    }
+
+    /// If this fails, change the README to match the protocol.
+    #[test]
+    fn readme_lists_the_actions() {
+        let in_readme: BTreeSet<_> = readme_table("Action").into_iter().flat_map(|[actions, _]| actions).collect();
+        assert_eq!(in_readme, anycomputer_protocol::ACTIONS.iter().copied().collect());
     }
 }

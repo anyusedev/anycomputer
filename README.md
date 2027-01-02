@@ -15,6 +15,113 @@ So its pause button, log and permissions cover every one of them. Where there is
 no app, such as on a server, the binary can also control the computer
 [by itself](#without-the-app).
 
+## What agents can do
+
+An agent sees the screen and uses the mouse and keyboard, much as a person would.
+These are all the actions of the [protocol](#protocol), and they are the same on
+every system:
+
+| Action | What the computer does |
+|---|---|
+| `screenshot` | Captures the whole display, scaled down to fit 1920×1080 by default |
+| `zoom` | Captures part of the display at full resolution, to read small text |
+| `click` | Clicks the left, middle or right button, 1 to 3 times |
+| `mouse_move` | Moves the pointer |
+| `left_drag` | Presses the left button, moves in small steps, and releases it |
+| `left_mouse_down`, `left_mouse_up` | Press or release the left button, for drags with more steps |
+| `scroll` | Turns the wheel up, down, left or right by 1 to 50 clicks |
+| `type_text` | Types text, line breaks and non-English characters included, where the keyboard focus is |
+| `press_keys` | Presses keys and shortcuts, such as `ctrl+a Delete` |
+| `hold_keys` | Holds a key or shortcut for up to 10 seconds |
+| `get_cursor_position` | Says where the pointer is |
+| `get_info` | Gives its version and the actions it knows. For programs, not agents, so it works while paused too |
+
+Clicks and scrolls can hold modifier keys, such as Shift.
+
+Where the systems differ:
+
+| | macOS | Windows | Linux |
+|---|---|---|---|
+| Version | 15 or later | 10 version 2004 or later | X11. [On Wayland](#linux), input only reaches XWayland windows |
+| Permissions | [Two to grant](#macos-permissions) | None | None on X11 |
+| `cmd` key | Command | Windows key | Super |
+| `Insert` key | Not available | Yes | Yes |
+| Characters that `press_keys` takes | Those on the current keyboard layout | Those on the current keyboard layout | Any |
+| Out of reach | | [Apps running as administrator, the lock screen and UAC prompts](#windows) | |
+
+What to know on all of them:
+
+- **The agent shares your pointer and keyboard.** It can't work in the background.
+- **It controls one display**, the main one. Without the app,
+  [`--display`](#without-the-app) picks another.
+- **Everything goes through the screen.** There are no actions to open apps, list
+  windows, find buttons by name, or read files or the clipboard.
+
+## MCP tools
+
+The app serves them over Streamable HTTP, at `http://127.0.0.1:8765/mcp`. Clients
+that need stdio get the same ones from the
+[`anycomputer` binary](#the-anycomputer-command). Inputs with a `?` are optional:
+
+| Tool | Input | What it does |
+|---|---|---|
+| `computer_screenshot` | none | Shows the whole display |
+| `computer_zoom` | `region` | Shows part of it at full resolution |
+| `computer_left_click`, `computer_right_click`, `computer_middle_click` | `coordinate?`, `text?` | Clicks once. `text` is the modifiers to hold, such as `"shift"` |
+| `computer_double_click`, `computer_triple_click` | `coordinate?`, `text?` | The same, two or three times with the left button |
+| `computer_mouse_move` | `coordinate` | Moves the pointer |
+| `computer_left_click_drag` | `start_coordinate?`, `coordinate` | Drags to `coordinate` |
+| `computer_left_mouse_down`, `computer_left_mouse_up` | `coordinate?` | Presses or releases the left button |
+| `computer_scroll` | `coordinate?`, `scroll_direction`, `scroll_amount`, `text?` | Scrolls 1 to 50 wheel clicks `up`, `down`, `left` or `right`. `text` is the modifiers to hold |
+| `computer_type` | `text` | Types the text |
+| `computer_key` | `text` | Presses keys, in the style of xdotool: `"Return"`, `"ctrl+s"`, `"cmd+shift+t"`, `"ctrl+a Delete"` |
+| `computer_hold_key` | `text`, `duration` | Holds keys for up to 10 seconds |
+| `computer_wait` | `duration` | Waits for up to 30 seconds |
+| `computer_cursor_position` | none | Says where the pointer is |
+
+- **Coordinates** are `[x, y]` in pixels of the latest screenshot, and `region` is
+  `[x1, y1, x2, y2]`. They are never pixels of a zoomed image. The computer works
+  out the real place, also on Retina displays and when the screenshot was scaled
+  down. Without a coordinate, a tool acts where the pointer is.
+- **Results**: `computer_screenshot` returns a PNG and its size as text,
+  `computer_zoom` a PNG, and `computer_cursor_position` text such as `[640, 400]`.
+  The others return `OK`.
+- **Failures** are tool errors (`isError: true`) with a message that says what to
+  do, such as to ask the person to resume control or to grant a permission.
+
+This is what a client gets for one of them in `tools/list`. The others are in
+[`server.rs`](crates/mcp/src/server.rs):
+
+<!-- A test compares the table above and this definition with the code. -->
+```json
+{
+  "name": "computer_left_click",
+  "description": "Left-click at [x, y] (or at the pointer). Optional text holds modifier keys, e.g. \"shift\".",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "coordinate": {
+        "description": "[x, y] in screenshot pixels. Omit to click where the pointer is.",
+        "type": ["array", "null"],
+        "items": { "type": "integer", "format": "int32" },
+        "minItems": 2,
+        "maxItems": 2
+      },
+      "text": {
+        "description": "Modifier keys to hold during the click, e.g. \"shift\" or \"ctrl+shift\".",
+        "type": ["string", "null"]
+      }
+    }
+  }
+}
+```
+
+Tools that work on every system start with `computer_`. Any that are only for one
+system would start with its name, such as `macos_`, but there are none yet. The rest
+of the name and the inputs follow Claude's own computer-use tool, so your agent can
+[forward its calls](#using-with-claudes-built-in-computer-use-tool).
+
 ## Layout
 
 | Path | What |
@@ -48,35 +155,6 @@ wherever the two layers run:
 Version 1 is stable. [`computer.proto`](crates/protocol/proto/anycomputer/v1/computer.proto)
 starts with the rules for changing it, and CI refuses changes that break
 existing callers or computers.
-
-## Tools
-
-Naming convention: tools that work on every supported OS are
-`computer_*`; OS-specific tools get the OS as prefix (`macos_*`, none yet).
-After the prefix, names and inputs mirror the actions of Claude's built-in
-computer-use tool, so an agent loop that uses the built-in tool can forward
-calls by adding `computer_` (see
-[Using with Claude's built-in tool](#using-with-claudes-built-in-computer-use-tool)).
-
-| Tool | Input |
-|---|---|
-| `computer_screenshot` | – (returns a PNG, at most 1920×1080 by default) |
-| `computer_zoom` | `region: [x1, y1, x2, y2]`: full-resolution view of part of the screen |
-| `computer_left_click`, `computer_right_click`, `computer_middle_click`, `computer_double_click`, `computer_triple_click` | `coordinate?: [x, y]`, `text?`: modifiers to hold, e.g. `"shift"` |
-| `computer_mouse_move` | `coordinate` |
-| `computer_left_click_drag` | `start_coordinate?`, `coordinate` |
-| `computer_left_mouse_down`, `computer_left_mouse_up` | `coordinate?` |
-| `computer_scroll` | `coordinate?`, `scroll_direction` (`up`/`down`/`left`/`right`), `scroll_amount`, `text?` |
-| `computer_type` | `text` |
-| `computer_key` | `text`: xdotool-style, e.g. `"Return"`, `"ctrl+s"`, `"cmd+shift+t"`, `"ctrl+a Delete"` |
-| `computer_hold_key` | `text`, `duration` (seconds, ≤ 10) |
-| `computer_wait` | `duration` (seconds, ≤ 30) |
-| `computer_cursor_position` | – |
-
-All coordinates are pixels in the latest screenshot. The server maps them to
-the OS coordinate space: on Retina Macs, screenshot pixels → points, and
-downscaled screenshots → full resolution. Failures come back as tool errors
-(`isError: true`) with a message the model can act on.
 
 ## Safety model
 
