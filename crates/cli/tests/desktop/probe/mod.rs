@@ -66,8 +66,10 @@ pub enum Event {
         at: (i32, i32),
     },
     /// The pointer moved; `dragging` if the left button was down.
+    /// `by` is how far to the right and down, where the system says that itself.
     Move {
         at: (i32, i32),
+        by: Option<(i32, i32)>,
         dragging: bool,
     },
     Scroll {

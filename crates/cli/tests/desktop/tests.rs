@@ -301,6 +301,18 @@ fn pointer_moves_and_reads_back(probe: &Probe) {
     let moved = |events: &[Event]| events.iter().any(|e| matches!(e, Event::Move { dragging: false, .. }));
     expect(probe, moved, true);
     expect(probe, buttons, vec![]);
+
+    // Some things go by the direction, such as a hidden Dock.
+    let told: Vec<_> = directions_of(&probe.events(), false).collect();
+    assert!(told.ends_with(&[(1, 1), (-1, -1)]) || !cfg!(target_os = "macos"), "{told:?}");
+}
+
+/// Which way the system said that the pointer moved, if it did.
+fn directions_of(events: &[Event], drag: bool) -> impl Iterator<Item = (i32, i32)> {
+    events.iter().filter_map(move |event| match event {
+        Event::Move { by: Some((x, y)), dragging, .. } if *dragging == drag => Some((x.signum(), y.signum())),
+        _ => None,
+    })
 }
 
 fn drags(probe: &Probe) {
@@ -313,6 +325,8 @@ fn drags(probe: &Probe) {
     agent.assert_near(press_positions(&events)[0], from);
     agent.assert_near(release_positions(&events)[0], to);
     assert!(drag_moves(&events) >= 3, "many apps ignore a drag that jumps");
+    let told: Vec<_> = directions_of(&events, true).collect();
+    assert!(told.iter().all(|way| *way == (1, 1)), "the drag went right and down, but these say {told:?}");
 }
 
 /// How many times the pointer moved with the left button down.

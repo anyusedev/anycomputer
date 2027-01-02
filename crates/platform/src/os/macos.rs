@@ -12,9 +12,15 @@ use core_foundation::base::TCFType;
 use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::string::{CFString, CFStringRef};
-use enigo::{Enigo, Key, NewConError, Settings};
+use enigo::{Enigo, Key, Mouse, NewConError, Settings};
+use objc2_core_foundation::CGPoint;
+use objc2_core_graphics::{
+    CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGEventType,
+    CGMouseButton,
+};
 
 use super::{Control, Os, Permission, Permissions};
+use crate::input::input_err;
 
 mod apps;
 mod front_window;
@@ -112,6 +118,32 @@ impl Os for MacOs {
             return Error::Input(missing_permission(pane, pane, "retry"));
         }
         Error::Input(format!("cannot open input connection: {e}"))
+    }
+
+    /// enigo says in the event that the pointer moved the other way. The Dock
+    /// opens only if it moves towards the edge, and games and 3D programs go by
+    /// that direction too.
+    fn move_pointer(enigo: &mut Enigo, x: i32, y: i32) -> Result<(), Error> {
+        let (from_x, from_y) = enigo.location().map_err(input_err)?;
+        let held = |button| CGEventSource::button_state(CGEventSourceStateID::HIDSystemState, button);
+        let (kind, button) = if held(CGMouseButton::Left) {
+            (CGEventType::LeftMouseDragged, CGMouseButton::Left)
+        } else if held(CGMouseButton::Right) {
+            (CGEventType::RightMouseDragged, CGMouseButton::Right)
+        } else {
+            (CGEventType::MouseMoved, CGMouseButton::Left) // The button is ignored here.
+        };
+        let event = CGEvent::new_mouse_event(None, kind, CGPoint::new(x.into(), y.into()), button)
+            .ok_or_else(|| Error::Input("failed to create an event to move the pointer".into()))?;
+        for (field, distance) in
+            [(CGEventField::MouseEventDeltaX, x - from_x), (CGEventField::MouseEventDeltaY, y - from_y)]
+        {
+            CGEvent::set_integer_value_field(Some(&event), field, distance.into());
+        }
+        // Or macOS may merge several moves into one, which breaks drags.
+        CGEvent::set_flags(Some(&event), CGEventFlags::MaskNonCoalesced);
+        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+        Ok(())
     }
 
     /// On macOS, each press says whether it is a click, a double-click and so
