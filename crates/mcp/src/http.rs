@@ -9,23 +9,46 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{Request, State};
+use axum::extract::{Path, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use hmac::{Hmac, KeyInit, Mac};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
+use sha2::Sha256;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use crate::ComputerUseServer;
+
+/// Where the desktop app serves MCP.
+pub const APP_PORT: u16 = 8765;
+/// The file with the app's token, in the user's data directory. The folder is
+/// the `identifier` in tauri.conf.json.
+pub const APP_TOKEN_FILE: &str = "dev.anyuse.anycomputer/token";
 
 /// Generate a random token for clients to send as `Authorization: Bearer <token>`:
 /// 256 bits from the system's secure random generator, in hex.
 pub fn generate_token() -> String {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).expect("the system's random generator works");
+    hex(&bytes)
+}
+
+fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What only a server that knows the token can answer to `challenge`, at
+/// `/identity/<challenge>`. A client can ask for it before it sends the token:
+/// while the app isn't running, another user's program could listen on its port.
+pub fn identity(token: &str, challenge: &str) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(token.as_bytes()).expect("any length is fine");
+    mac.update(b"anycomputer identity:");
+    mac.update(challenge.as_bytes());
+    hex(&mac.finalize().into_bytes())
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -50,7 +73,14 @@ async fn require_token(State(token): State<Arc<String>>, req: Request, next: Nex
 pub fn router(server: ComputerUseServer, token: String, cancel: CancellationToken) -> Router {
     let config = StreamableHttpServerConfig::default().with_cancellation_token(cancel);
     let service = StreamableHttpService::new(move || Ok(server.clone()), LocalSessionManager::default().into(), config);
-    Router::new().nest_service("/mcp", service).layer(middleware::from_fn_with_state(Arc::new(token), require_token))
+    let token = Arc::new(token);
+    let answer =
+        |State(token): State<Arc<String>>, Path(challenge): Path<String>| async move { identity(&token, &challenge) };
+    Router::new()
+        .nest_service("/mcp", service)
+        .layer(middleware::from_fn_with_state(token.clone(), require_token))
+        // After the layer, so without the token.
+        .route("/identity/{challenge}", get(answer).with_state(token))
 }
 
 /// Serve MCP at `http://<addr>/mcp` until `cancel` fires. Refuses
@@ -80,6 +110,14 @@ mod tests {
         assert_eq!(a.len(), 64);
         assert!(a.bytes().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn identity_depends_on_both() {
+        let answer = identity("token", "challenge");
+        assert_eq!(answer, identity("token", "challenge"));
+        assert_ne!(answer, identity("another", "challenge"));
+        assert_ne!(answer, identity("token", "another"));
     }
 
     #[test]

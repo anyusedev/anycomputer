@@ -18,7 +18,7 @@
     "entry_point": "server/anycomputer",
     "mcp_config": {
       "command": "${__dirname}/server/anycomputer",
-      "args": ["stdio"],
+      "args": ["stdio", "--standalone"],
       "env": { "ANYCOMPUTER_NO_TAKEOVER_DETECTION": "${user_config.ignore_takeover}" },
       "platform_overrides": {
         "win32": { "command": "${__dirname}/server/anycomputer.exe" }

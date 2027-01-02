@@ -4,8 +4,11 @@
 //!
 //! * [`ComputerUseServer`]: the tools, for any transport.
 //! * [`http`]: Streamable HTTP transport with bearer-token auth.
+//! * [`Bridge`]: the same tools, carried out by the running app.
 
+mod bridge;
 pub mod http;
 mod server;
 
+pub use bridge::{App, Bridge};
 pub use server::ComputerUseServer;

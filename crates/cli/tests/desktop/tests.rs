@@ -36,6 +36,7 @@ pub const ALL: &[(&str, Test)] = &[
     ("leaves_the_keyboard_as_it_was", leaves_the_keyboard_as_it_was),
     ("http_needs_the_token", http_needs_the_token),
     ("app_drives_the_desktop", app_drives_the_desktop),
+    ("stdio_goes_through_the_app", stdio_goes_through_the_app),
 ];
 
 /// How long input may take to arrive.
@@ -634,32 +635,60 @@ fn click_and_type(agent: &mut Agent) {
     expect_text(probe, "Over HTTP");
 }
 
+/// Where the app serves MCP.
+const APP_PORT: u16 = 8765;
+
+fn app_answers() -> bool {
+    post(APP_PORT, None, None, "{}").is_ok()
+}
+
+/// What the app keeps in its data folder. Tests start it without any settings,
+/// such as that control is paused. This puts back what was there.
+struct AppData {
+    folder: PathBuf,
+    settings: PathBuf,
+    before: Option<Vec<u8>>,
+}
+
+impl AppData {
+    fn new() -> Self {
+        assert!(!app_answers(), "port {APP_PORT} is taken; is the app already running?");
+        // On Linux, keep the app's data apart from the user's.
+        let folder = if cfg!(target_os = "macos") {
+            PathBuf::from(std::env::var_os("HOME").unwrap()).join("Library/Application Support")
+        } else {
+            PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("app-data")
+        };
+        let settings = folder.join("dev.anyuse.anycomputer/settings.json");
+        let before = std::fs::read(&settings).ok();
+        let _ = std::fs::remove_file(&settings);
+        Self { folder, settings, before }
+    }
+}
+
+impl Drop for AppData {
+    fn drop(&mut self) {
+        let _ = match &self.before {
+            Some(before) => std::fs::write(&self.settings, before),
+            None => std::fs::remove_file(&self.settings),
+        };
+    }
+}
+
 fn app_drives_the_desktop(probe: &Probe) {
-    const PORT: u16 = 8765;
     let Some(app) = std::env::var_os("ANYCOMPUTER_APP") else {
         println!("skipped: set ANYCOMPUTER_APP to the app's executable to test it");
         return;
     };
-    assert!(post(PORT, None, None, "{}").is_err(), "port {PORT} is taken; is the app already running?");
     #[cfg(target_os = "linux")]
     let keymap = probe.keymap();
 
-    // On Linux, keep the app's data apart from the user's.
-    let data = if cfg!(target_os = "macos") {
-        PathBuf::from(std::env::var_os("HOME").unwrap()).join("Library/Application Support")
-    } else {
-        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("app-data")
-    };
-    // This test ends with control paused, which the app remembers. Start
-    // without that, and put back what was there.
-    let settings = data.join("dev.anyuse.anycomputer/settings.json");
-    let settings_before = std::fs::read(&settings).ok();
-    let _ = std::fs::remove_file(&settings);
-    let server = Command::new(app).env("XDG_DATA_HOME", &data).stdin(Stdio::null()).spawn().unwrap();
-    wait_for(Duration::from_secs(30), || post(PORT, None, None, "{}").ok()).expect("the app to start its server");
-    let token = std::fs::read_to_string(data.join("dev.anyuse.anycomputer/token")).unwrap();
+    let data = AppData::new();
+    let server = Command::new(app).env("XDG_DATA_HOME", &data.folder).stdin(Stdio::null()).spawn().unwrap();
+    wait_for(Duration::from_secs(30), || app_answers().then_some(())).expect("the app to start its server");
+    let token = std::fs::read_to_string(data.folder.join("dev.anyuse.anycomputer/token")).unwrap();
 
-    let mut agent = Agent::new(probe, Client::http(PORT, token.trim(), server));
+    let mut agent = Agent::new(probe, Client::http(APP_PORT, token.trim(), server));
     click_and_type(&mut agent);
 
     // It keeps agents off its own window, wherever that opened. Scrolling is
@@ -686,12 +715,79 @@ fn app_drives_the_desktop(probe: &Probe) {
 
     // It cleans up when it is asked to stop.
     agent.client.stop(Stop::Terminate);
-    let saved = std::fs::read_to_string(&settings).unwrap();
-    match settings_before {
-        Some(before) => std::fs::write(&settings, before).unwrap(),
-        None => std::fs::remove_file(&settings).unwrap(),
-    }
+    let saved = std::fs::read_to_string(&data.settings).unwrap();
     assert!(saved.contains(r#""paused": true"#), "the app forgot that control was paused: {saved}");
     #[cfg(target_os = "linux")]
     assert!(probe.keymap() == keymap, "the app left the keyboard layout changed");
+}
+
+fn stdio_goes_through_the_app(probe: &Probe) {
+    /// Stops the app, which outlives the clients that started it.
+    struct StopApp;
+    impl Drop for StopApp {
+        fn drop(&mut self) {
+            let _ = Command::new("pkill").args(["-x", "anycomputer-app"]).status();
+            assert!(
+                wait_for(Duration::from_secs(10), || (!app_answers()).then_some(())).is_some()
+                    || std::thread::panicking(),
+                "the app did not stop"
+            );
+        }
+    }
+
+    if std::env::var_os("ANYCOMPUTER_APP").is_none() {
+        println!("skipped: set ANYCOMPUTER_APP to the app's executable to test it");
+        return;
+    }
+    let data = AppData::new();
+    probe.focus();
+    let (mut first, mut second) = (Client::through_app(&data.folder), Client::through_app(&data.folder));
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!app_answers(), "it started the app before a tool was called");
+
+    // Both start it at once, and it doesn't take the focus.
+    let stop_app = StopApp;
+    first.start_call("computer_cursor_position", json!({}));
+    second.call("computer_cursor_position", json!({}));
+    first.call("computer_type", json!({"text": "Through the app"}));
+    expect_text(probe, "Through the app");
+    let running = Command::new("pgrep").args(["-x", "anycomputer-app"]).output().unwrap().stdout;
+    assert_eq!(String::from_utf8(running).unwrap().lines().count(), 1, "the app runs more than once");
+
+    // The first screenshot of a server on macOS takes long while another one
+    // takes them too, so there has to be only one.
+    let mut agents = [first, second].map(|client| {
+        let start = Instant::now();
+        let agent = Agent::new(probe, client);
+        println!("the first screenshot through the app took {:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_secs(10));
+        agent
+    });
+    let start = Instant::now();
+    Agent::stdio(probe, &[]);
+    println!("the first screenshot of another server next to the app took {:?}", start.elapsed());
+
+    // Cancelling a call, or ending the client, stops what the app does.
+    let text = "Stop Me ".repeat(5000);
+    for how in [None, Some(Stop::CloseInput), Some(Stop::Terminate)] {
+        probe.focus();
+        let mut client = Client::through_app(&data.folder);
+        client.start_call("computer_type", json!({"text": text}));
+        wait_for(ARRIVAL, || (!probe.text().is_empty()).then_some(())).expect("typing to start");
+        match how {
+            None => client.cancel_call(),
+            Some(how) => client.stop(how),
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        let typed = probe.text();
+        assert!(typed.len() < text.len() && text.starts_with(&typed), "{how:?}: typed {} characters", typed.len());
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(probe.text().len(), typed.len(), "{how:?}: text still arrives");
+    }
+
+    // If the person quits the app, the agent can't bring it back.
+    drop(stop_app);
+    let refused = agents[0].client.call_err("computer_screenshot", json!({}));
+    assert!(refused.contains("not running any more"), "{refused}");
+    assert!(!app_answers(), "it started the app again");
 }

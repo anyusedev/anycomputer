@@ -4,27 +4,21 @@
 //! updated with the app.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use anycomputer_release::{KEYS, Latest, verify};
 use anyhow::{Context, bail};
 use semver::Version;
 
+use crate::app;
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// The longest wait for more data.
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The app's executable, if this one is installed as a part of the app. On every
-/// system they are then in the same folder, which may be reached through a link.
-pub fn bundled_app() -> Option<PathBuf> {
-    let current = std::env::current_exe().ok()?.canonicalize().ok()?;
-    let app = current.with_file_name(format!("anycomputer-app{}", std::env::consts::EXE_SUFFIX));
-    app.is_file().then_some(app)
-}
-
 pub async fn run() -> anyhow::Result<()> {
-    if bundled_app().is_some() {
+    if app::executable().is_some() {
         // Replacing it would also break the app's signature on macOS.
         bail!(
             "this is part of the anycomputer app, which updates it: open the app and choose Check for updates in its tray menu"
@@ -33,11 +27,6 @@ pub async fn run() -> anyhow::Result<()> {
     let keys = KEYS.context("this build can't update itself, as it isn't from a release")?;
     let current: Version = env!("CARGO_PKG_VERSION").parse()?;
 
-    // Fails only if there is one already. The downloads are public, so they
-    // don't need the post-quantum algorithms that this provider lacks; the one
-    // that has them needs more tools to build.
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::Client::builder()
         .user_agent("anycomputer-cli")
         .connect_timeout(CONNECT_TIMEOUT)

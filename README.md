@@ -1,12 +1,19 @@
 # anycomputer
 
-A desktop app (Tauri) and headless server that expose **this computer** as a
-computer-use target over [MCP](https://modelcontextprotocol.io): agents can
-take screenshots and use the mouse and keyboard. Targets **macOS**,
-**Windows** and **Linux (X11)**.
+A desktop app (Tauri) that exposes **this computer** as a computer-use target
+over [MCP](https://modelcontextprotocol.io): agents can take screenshots and
+use the mouse and keyboard. Targets **macOS**, **Windows** and **Linux (X11)**.
 
 Any MCP client can drive it: Claude Code, Claude Desktop, Codex, Cursor, or
-your own agent.
+your own agent. They all go through the app:
+
+- **Over stdio**, they start the `anycomputer` binary, which passes their calls
+  on to the app. It starts the app if needed, and needs no token.
+- **Over HTTP**, they connect to the app themselves, with its token.
+
+So its pause button, log and permissions cover every one of them. Where there is
+no app, such as on a server, the binary can also control the computer
+[by itself](#without-the-app).
 
 ## Layout
 
@@ -14,8 +21,8 @@ your own agent.
 |---|---|
 | `crates/protocol` | The protocol between the two layers below: a protobuf schema and the Rust types generated from it |
 | `crates/platform` | Platform layer: screen capture, mouse and keyboard on each OS, plus the pause/takeover controller and audit events |
-| `crates/mcp` | MCP layer: the tools and the HTTP transport |
-| `crates/cli` | `anycomputer` binary: headless server over stdio or HTTP. It is [inside the app](#the-anycomputer-command) too |
+| `crates/mcp` | MCP layer: the tools, the HTTP transport, and the bridge from stdio to the app |
+| `crates/cli` | [`anycomputer` binary](#the-anycomputer-command): the bridge, or a server without the app |
 | `app/src-tauri` | Desktop app: tray menu, pause hotkey, HTTP server, window with connection details and a live activity log |
 | `app/ui` | The app window (plain HTML/JS, no build step) |
 | `mcpb` | The manifest of the [extension for Claude Desktop](#claude-desktop), which starts the CLI |
@@ -92,8 +99,11 @@ downscaled screenshots → full resolution. Failures come back as tool errors
   (including screenshots) is refused.
 - **Loopback + token**: HTTP listens on `127.0.0.1` only, requires
   `Authorization: Bearer <token>`, and validates the `Host` header (against
-  DNS rebinding). The app stores its token in its data directory, readable
-  only by you (mode 0600; on Windows, your user profile's permissions).
+  DNS rebinding). Programs that connect over HTTP send the token to whatever
+  listens on that port, so keep the app running if others use this computer too.
+  The `anycomputer` binary checks first that it is the app. The app stores its
+  token in its data directory, readable only by you (mode 0600; on Windows, your
+  user profile's permissions).
 - **Pausing survives restarts**: a paused app stays paused when you reopen it
   or when it updates itself, until you resume it.
 - **Signed updates only**: see [Updates](#updates).
@@ -115,9 +125,6 @@ version. AI tools can start it from there:
 | Windows | `%LOCALAPPDATA%\anycomputer\anycomputer.exe`, unless you chose another folder | The installer adds the folder to your PATH. Open a new terminal |
 | Linux, `.deb` | `/usr/bin/anycomputer` | Nothing to do |
 | Linux, AppImage | In the AppImage, which passes arguments on to it: `/path/to/anycomputer.AppImage stdio` | `mkdir -p ~/.local/bin && ln -s /path/to/anycomputer.AppImage ~/.local/bin/anycomputer`. Without arguments, it starts the app |
-
-Servers that are running when the app updates keep the old version until your MCP
-client starts them again.
 
 ## Updates
 
@@ -142,7 +149,8 @@ update keys, for the version that was announced. One key is Ed25519, and the
 other SLH-DSA, which a quantum computer can't forge either. The most an agent can
 do is click the tray menu, and so install that release earlier.
 
-After an update, agents that were connected to the app have to connect again.
+After an update, agents that were connected to the app over HTTP have to connect
+again. Those that use the binary just go on.
 
 ## Download a build
 
@@ -201,18 +209,30 @@ scripts/build-app.sh
 It builds the `anycomputer` binary first and puts it in. Plain `tauri build` leaves
 it out. Arguments such as `--bundles deb` go to `tauri build`.
 
-Headless server:
+The binary that MCP clients start, which passes everything on to the app. It
+starts the `anycomputer-app` next to it if none is running:
 
 ```bash
-cargo run -p anycomputer-cli --release -- stdio
+cargo run -p anycomputer-cli -- stdio
+```
+
+### Without the app
+
+The binary can also control the computer by itself. Then there is no frame
+around the screen, pause button or log, and it needs the
+[macOS permissions](#macos-permissions) itself. It never does that unless you ask
+for it, with one of these:
+
+```bash
+anycomputer stdio --standalone
 ```
 
 ```bash
-cargo run -p anycomputer-cli --release -- http --port 8765
+anycomputer http --port 8765
 ```
 
 `http` prints a fresh token unless you pass `--token` or set
-`ANYCOMPUTER_TOKEN`. Other flags: `--display <index>`, `--max-width`,
+`ANYCOMPUTER_TOKEN`. Other flags for both: `--display <index>`, `--max-width`,
 `--max-height`, `--no-takeover-detection` (or
 `ANYCOMPUTER_NO_TAKEOVER_DETECTION=true`).
 
@@ -220,8 +240,9 @@ cargo run -p anycomputer-cli --release -- http --port 8765
 
 Needs macOS 15 or later, on Apple Silicon or Intel.
 
-The app (or the terminal running the CLI) needs two permissions in System
-Settings → Privacy & Security. The app's window shows which are missing:
+The app (or the terminal running the binary [without it](#without-the-app)) needs
+two permissions in System Settings → Privacy & Security. The app's window shows
+which are missing:
 
 - **Screen & System Audio Recording**, to take screenshots.
 - Permission to control the Mac, to use the mouse and keyboard. Its name
@@ -279,8 +300,8 @@ it, for macOS and Windows, so the app isn't needed.
   you also have the app, macOS lists the two separately.
 - **To stop Claude**, stop its reply. If an action still goes on, turn off the
   extension: we haven't checked that Claude Desktop cancels a running action.
-  As with the other clients that use stdio, there is no frame around the
-  screen, pause button or log.
+  The extension doesn't use the app yet, so there is no frame around the screen,
+  pause button or log.
 - **Moving the mouse doesn't pause control**, unlike elsewhere, because you
   move it to approve what Claude does. If you let Claude use the tools without
   asking, turn off **Keep going when you move the mouse** in the extension's
@@ -293,21 +314,16 @@ it, for macOS and Windows, so the app isn't needed.
 
 ### Other agents
 
-The app's window shows these with your token filled in.
+The app's window shows these filled in. `/path/to/anycomputer` is the
+[binary in the app](#the-anycomputer-command).
 
-**Claude Code** (app or `http` mode):
-
-```bash
-claude mcp add --transport http computer http://127.0.0.1:8765/mcp --header "Authorization: Bearer <token>"
-```
-
-**Claude Code** (stdio, no app needed):
+**Claude Code**:
 
 ```bash
 claude mcp add computer -- /path/to/anycomputer stdio
 ```
 
-**Codex** (`~/.codex/config.toml`), stdio:
+**Codex** (`~/.codex/config.toml`):
 
 ```toml
 [mcp_servers.computer]
@@ -315,20 +331,25 @@ command = "/path/to/anycomputer"
 args = ["stdio"]
 ```
 
-or HTTP to the app, on Codex versions that support streamable HTTP servers
-(check your version's docs for the exact keys):
+The binary starts the app in the background when the agent uses the first tool.
+If you quit the app after that, the agent can't bring it back: it is told to ask
+you. Before the binary sends the app's token, it checks that it really talks to
+the app.
+
+**Over HTTP**, the app has to be running. Claude Code:
+
+```bash
+claude mcp add --transport http computer http://127.0.0.1:8765/mcp --header "Authorization: Bearer <token>"
+```
+
+Codex versions that support streamable HTTP servers (check your version's docs
+for the exact keys):
 
 ```toml
 [mcp_servers.computer]
 url = "http://127.0.0.1:8765/mcp"
 bearer_token_env_var = "ANYCOMPUTER_TOKEN"
 ```
-
-`/path/to/anycomputer` is the [one in the app](#the-anycomputer-command), or one
-that you built or downloaded on its own.
-
-In stdio mode each client starts its own server process, so the app's pause
-button and log don't cover it. Use the app over HTTP to get those.
 
 ## Using with Claude's built-in computer-use tool
 
@@ -377,12 +398,14 @@ cargo test -p anycomputer-cli --test windows_desktop -- --ignored   # Windows
   arrive, and that screenshots show the window where it is. They also check
   that control pauses when you move the pointer, and that HTTP needs the token.
   Set `ANYCOMPUTER_APP` to the desktop app's executable to also test the app,
-  including refusals on its own window and the pause hotkey. On macOS, the
+  including refusals on its own window, the pause hotkey, and the binary that
+  starts it and passes calls on to it. On macOS, the
   terminal needs the [two permissions](#macos-permissions). On Linux you can
   run them without touching your desktop:
   `xvfb-run -s "-screen 0 2560x1440x24" cargo test ...`
 - **Windows** drives a text box: click position, line breaks, non-ASCII text,
-  chords, and shifted keys.
+  chords, and shifted keys. With `ANYCOMPUTER_APP`, it also tests the binary that
+  starts the app.
 
 CI runs them on macOS 15 (Apple Silicon and Intel), 26 and 27, on Ubuntu under
 Xvfb, and on Windows. Checked by hand only, on macOS 27: the on-screen
