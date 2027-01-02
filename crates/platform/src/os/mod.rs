@@ -10,6 +10,7 @@ use xcap::Monitor;
 
 use crate::Error;
 use crate::apps::App;
+use crate::elements::{Contents, Part, Pressed};
 use crate::input::input_err;
 
 #[cfg(target_os = "linux")]
@@ -90,11 +91,24 @@ pub(crate) trait Os {
         Ok(())
     }
 
+    /// What the system needs to find an element of a window again.
+    type Element: Clone + Send + Sync + 'static;
+
+    /// What is in the window with that id, or the one in front if it is 0.
+    fn elements(_window: u32, _part: Part) -> Result<Contents<Self::Element>, Error> {
+        Err(Error::InvalidArgument("can't read windows on this system yet; take a screenshot instead".into()))
+    }
+
+    /// Press an element, without the pointer if its app lets us.
+    fn press(_element: &Self::Element) -> Result<Pressed, Error> {
+        Err(Error::InvalidArgument("can't press elements on this system yet; click a place instead".into()))
+    }
+
     /// The window in front, if that is known.
     fn front_window() -> Option<Window> {
         let windows = xcap::Window::all().ok()?;
         let front = windows.iter().find(|w| w.is_focused().unwrap_or(false))?;
-        Some(Window { app: front.app_name().unwrap_or_default(), title: front.title().unwrap_or_default() })
+        Some(Window { id: 0, app: front.app_name().unwrap_or_default(), title: front.title().unwrap_or_default() })
     }
 
     /// The apps that can be opened by name; none if that doesn't work here.

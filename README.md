@@ -73,6 +73,8 @@ calls by adding `computer_` (see
 | `computer_wait` | `duration` (seconds, ≤ 30) |
 | `computer_cursor_position` | – |
 | `computer_open_app` | `name`: an installed app, e.g. `"Calculator"`. Opens it or, on macOS, switches to it if it is running |
+| `computer_find` | `text?`: part of a name or value, or a kind such as `"button"`, `window?`: a window id. Lists what is in the window (macOS only for now) |
+| `computer_click_on` | `name` (the whole name, e.g. `"Save"`) or `id` (from `computer_find`), `window?` (macOS only for now) |
 
 All coordinates are pixels in the latest screenshot. The server maps them to
 the OS coordinate space: on Retina Macs, screenshot pixels → points, and
@@ -89,6 +91,14 @@ system tells.
 
 `computer_open_app` takes the name of an app and nothing else: no paths, files or
 arguments. It doesn't work on Windows yet.
+
+`computer_find` and `computer_click_on` use what apps tell assistive software
+about their windows, so they work without a screenshot. Without `text`, `computer_find` lists
+what is in view. With it, it also searches what is scrolled out of view, and then the
+app's menus. `computer_click_on` asks the app to press the element, which leaves the
+pointer where it is. Only if the app can't do that does it click with the pointer. It
+clicks nothing if the name fits no element or several, and lists what comes close.
+Passwords in fields are never shown, and agents can't use the anycomputer window.
 
 ## Safety model
 
