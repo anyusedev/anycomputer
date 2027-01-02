@@ -16,7 +16,8 @@ case $(uname -s) in
   Darwin)
     put anycomputer-macos.dmg "$bundle"/dmg/*.dmg
     # Without the extra files that macOS adds for its own attributes.
-    COPYFILE_DISABLE=1 tar -czf "$out/anycomputer-macos.app.tar.gz" -C "$bundle/macos" anycomputer.app
+    export COPYFILE_DISABLE=1
+    tar -czf "$out/anycomputer-macos.app.tar.gz" -C "$bundle/macos" anycomputer.app
     tar -czf "$out/anycomputer-cli-macos.tar.gz" -C "$(dirname "$cli")" anycomputer ;;
   Linux)
     put anycomputer-linux-x86_64.AppImage "$bundle"/appimage/*.AppImage

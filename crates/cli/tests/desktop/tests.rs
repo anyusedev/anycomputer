@@ -31,6 +31,7 @@ pub const ALL: &[(&str, Test)] = &[
     ("bad_input_is_an_error_and_does_nothing", bad_input_is_an_error_and_does_nothing),
     ("pauses_when_a_person_moves_the_pointer", pauses_when_a_person_moves_the_pointer),
     ("stopping_the_server_stops_the_agent", stopping_the_server_stops_the_agent),
+    ("cancelling_a_call_stops_it", cancelling_a_call_stops_it),
     #[cfg(target_os = "linux")]
     ("leaves_the_keyboard_as_it_was", leaves_the_keyboard_as_it_was),
     ("http_needs_the_token", http_needs_the_token),
@@ -469,6 +470,14 @@ fn pauses_when_a_person_moves_the_pointer(probe: &Probe) {
         wait_for(ARRIVAL, || (probe.pointer() == moved_to).then_some(())).expect("the pointer to move");
     };
 
+    // The extension for Claude Desktop sets this variable, to either value.
+    let with_variable =
+        |value| Agent::new(probe, Client::stdio_with(&[], &[("ANYCOMPUTER_NO_TAKEOVER_DETECTION", value)]));
+
+    let mut agent = with_variable("false");
+    take_over(&mut agent);
+    agent.client.call_err("computer_left_click", json!({}));
+
     let mut agent = Agent::stdio(probe, &[]);
     take_over(&mut agent);
     agent.client.call_err("computer_left_click", json!({}));
@@ -479,10 +488,11 @@ fn pauses_when_a_person_moves_the_pointer(probe: &Probe) {
     expect(probe, keys, vec![]);
 
     // Unless that is turned off.
-    let mut agent = Agent::stdio(probe, &["--no-takeover-detection"]);
-    take_over(&mut agent);
-    agent.call("computer_left_click", json!({}));
-    expect(probe, buttons, vec![Some((Button::Left, 1, NONE)), None]);
+    for mut agent in [Agent::stdio(probe, &["--no-takeover-detection"]), with_variable("true")] {
+        take_over(&mut agent);
+        agent.call("computer_left_click", json!({}));
+        expect(probe, buttons, vec![Some((Button::Left, 1, NONE)), None]);
+    }
 }
 
 fn stopping_the_server_stops_the_agent(probe: &Probe) {
@@ -520,6 +530,55 @@ fn stopping_the_server_stops_the_agent(probe: &Probe) {
         assert!(start.elapsed() < LIMIT, "{how:?}: still holding after {:?}", start.elapsed());
         expect(probe, shift_changes, vec![true, false]);
     }
+}
+
+fn cancelling_a_call_stops_it(probe: &Probe) {
+    let mut agent = Agent::stdio(probe, &[]);
+    let (from, to) = (agent.at((60, 60)), agent.at((20, 90)));
+    agent.call("computer_mouse_move", json!({"coordinate": from}));
+
+    // In the middle of a text that takes much longer to type.
+    probe.focus();
+    let text = "Stop Me ".repeat(5000);
+    agent.client.start_call("computer_type", json!({"text": text}));
+    wait_for(ARRIVAL, || (!probe.text().is_empty()).then_some(())).expect("typing to start");
+    agent.client.cancel_call();
+    // Time for the few words that it types at once.
+    std::thread::sleep(Duration::from_millis(1500));
+    let typed = probe.text();
+    assert!(typed.len() < text.len() && text.starts_with(&typed), "typed {} characters", typed.len());
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(probe.text().len(), typed.len(), "text still arrives");
+
+    // While it holds a key, which must be let go.
+    probe.focus();
+    agent.client.start_call("computer_hold_key", json!({"text": "shift", "duration": 10}));
+    expect(probe, shift_changes, vec![true]);
+    agent.client.cancel_call();
+    expect(probe, shift_changes, vec![true, false]);
+
+    // While it drags: the button must be let go, and where that leaves the
+    // pointer doesn't count as a person moving it.
+    probe.focus();
+    agent.client.start_call("computer_left_click_drag", json!({"start_coordinate": from, "coordinate": to}));
+    wait_for(ARRIVAL, || (!press_positions(&probe.events()).is_empty()).then_some(())).expect("the drag to start");
+    agent.client.cancel_call();
+    wait_for(ARRIVAL, || (!release_positions(&probe.events()).is_empty()).then_some(()))
+        .expect("the button to be let go");
+
+    // The server still works.
+    probe.focus();
+    agent.call("computer_left_click", json!({}));
+    expect(probe, buttons, vec![Some((Button::Left, 1, NONE)), None]);
+
+    // But a person who moves the pointer while it holds a key still takes over.
+    agent.client.start_call("computer_hold_key", json!({"text": "shift", "duration": 10}));
+    expect(probe, shift_changes, vec![true]);
+    let moved_to = (probe.origin.0 + 150, probe.origin.1 + 90);
+    probe.move_pointer(moved_to);
+    wait_for(ARRIVAL, || (probe.pointer() == moved_to).then_some(())).expect("the pointer to move");
+    agent.client.cancel_call();
+    agent.client.call_err("computer_left_click", json!({}));
 }
 
 /// On X11, typing a character that no key types means changing the keyboard

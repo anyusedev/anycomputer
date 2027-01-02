@@ -33,7 +33,7 @@ struct Cli {
     #[arg(long, global = true, default_value_t = 1080)]
     max_height: u32,
     /// Don't pause when the pointer is moved by someone else between actions.
-    #[arg(long, global = true)]
+    #[arg(long, global = true, env = "ANYCOMPUTER_NO_TAKEOVER_DETECTION")]
     no_takeover_detection: bool,
 }
 
