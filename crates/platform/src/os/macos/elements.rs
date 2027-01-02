@@ -19,6 +19,7 @@ use objc2_core_foundation::{
 use super::window_list::{self, Window};
 use crate::Error;
 use crate::elements::{Contents, Found, Frame, Part, Pressed};
+use crate::os::OpenWindow;
 
 /// How long an app may take to answer one question.
 const ANSWER: f32 = 1.0;
@@ -387,6 +388,42 @@ pub(super) fn press(handle: &Handle) -> Result<Pressed, Error> {
         ));
     }
     Ok(Pressed::NeedsClick(middle))
+}
+
+/// Press what is at this point of a window, even if the window is covered. Returns
+/// whether there was something to press, and its app did.
+pub(super) fn press_at(window: &OpenWindow, (x, y): (i32, i32)) -> bool {
+    /// A button's text or picture is an element of its own.
+    const INSIDE: usize = 4;
+    let app = application(window.pid);
+    wake(&app, window.pid);
+    let mut element: *const AXUIElement = ptr::null();
+    // SAFETY: `element` is valid for writes, and on success we own it.
+    let found = unsafe {
+        app.copy_element_at_position(x as f32, y as f32, NonNull::from(&mut element));
+        NonNull::new(element.cast_mut()).map(|element| CFRetained::from_raw(element))
+    };
+    let Some(mut element) = found else { return false };
+    // Another window of the same app may cover this one.
+    let place = get::<AXUIElement>(&element, "AXWindow").and_then(|window| frame(&window));
+    let corner = place.map(|frame| (frame.x.round() as i32, frame.y.round() as i32));
+    let size = place.map(|frame| (frame.width.round() as u32, frame.height.round() as u32));
+    if (corner, size) != (Some(window.origin), Some(window.size)) {
+        return false;
+    }
+    for _ in 0..INSIDE {
+        if actions(&element).iter().any(|action| action == "AXPress") {
+            // Without an answer, the app has probably opened a dialog.
+            return matches!(perform(&element, "AXPress"), AXError::Success | AXError::CannotComplete);
+        }
+        // These take a click themselves, to put the cursor in them for example.
+        let inert = matches!(text(&element, "AXRole").as_str(), "AXStaticText" | "AXImage" | "AXGroup");
+        match get::<AXUIElement>(&element, "AXParent") {
+            Some(parent) if inert => element = parent,
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// The process whose element is on top there.

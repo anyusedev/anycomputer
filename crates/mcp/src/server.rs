@@ -213,6 +213,7 @@ pub struct ZoomArgs {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ScreenshotArgs {
     /// The id of a window from computer_list_windows, to see only that window, even if others cover it.
     pub window: Option<NonZeroU32>,
@@ -749,6 +750,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tools_can_work_in_one_window() {
+        let at = Some(Point { x: 1, y: 2 });
+        let click = Click { button: Button::Right.into(), count: 1, at, modifiers: String::new() };
+        let scroll = Scroll { direction: ScrollDirection::Down.into(), amount: 5, at, modifiers: String::new() };
+        let cases = [
+            ("computer_screenshot", json!({}), InWindowAction::Screenshot(Screenshot {})),
+            ("computer_right_click", json!({"coordinate": [1, 2]}), InWindowAction::Click(click)),
+            (
+                "computer_scroll",
+                json!({"coordinate": [1, 2], "scroll_direction": "down"}),
+                InWindowAction::Scroll(scroll),
+            ),
+            ("computer_type", json!({"text": "hi"}), InWindowAction::TypeText(TypeText { text: "hi".into() })),
+            ("computer_key", json!({"text": "cmd+s"}), InWindowAction::PressKeys(PressKeys { keys: "cmd+s".into() })),
+        ];
+        for (tool, mut arguments, action) in cases {
+            arguments["window"] = json!(7);
+            let (asked, _) = call(done(), tool, arguments).await;
+            assert_eq!(asked, [Action::InWindow(InWindow { window: 7, action: Some(action) })], "{tool}");
+        }
+        // Others would use the pointer, so they must not accept a window and ignore it.
+        let (asked, result) = call(done(), "computer_mouse_move", json!({"coordinate": [1, 2], "window": 7})).await;
+        assert!(asked.is_empty());
+        assert_eq!(result["isError"], true);
+        let (asked, _) = call(done(), "computer_type", json!({"text": "hi", "window": 0})).await;
+        assert!(asked.is_empty(), "0 isn't a window");
+
+        let image = Image { data: vec![], mime_type: "image/png".into(), width: 20, height: 10, front_window: None };
+        let (_, shot) = call(Outcome::Image(image), "computer_screenshot", json!({"window": 7})).await;
+        assert_eq!(shot["content"][1]["text"], "Window 7 is 20x10 pixels.");
+    }
+
+    #[tokio::test]
+    async fn lists_windows() {
+        let window = |id, app: &str, title: &str| Window { id, app: app.into(), title: title.into() };
+        let windows = vec![window(7, "Notes", "To \"do\""), window(3, "Safari", "")];
+        let (asked, listed) = call(Outcome::Windows(Windows { windows }), "computer_list_windows", json!({})).await;
+        assert_eq!(asked, [Action::ListWindows(ListWindows {})]);
+        let text = "7: \"Notes\", window \"To \\\"do\\\"\" (in front)\n3: \"Safari\", window \"\"";
+        assert_eq!(listed["content"][0]["text"], text);
+    }
+
+    #[tokio::test]
     async fn outputs_become_content() {
         let image = Outcome::Image(Image {
             data: b"png".to_vec(),
@@ -834,13 +878,13 @@ There are more. Search for a text to see others."#
     #[tokio::test]
     async fn wrong_arguments_are_explained() {
         for (tool, arguments, hint) in [
-            ("computer_left_click", json!({"x": 1, "y": 2}), "expected `coordinate` or `text`"),
+            ("computer_left_click", json!({"x": 1, "y": 2}), "`coordinate`, `text`"),
             ("computer_left_click", json!({"coordinate": [1]}), "must be [x, y]"),
             ("computer_left_click", json!({"coordinate": [1, 1e300]}), "must be [x, y]"),
             ("computer_left_click", json!({"coordinate": "here"}), "must be [x, y]"),
             ("computer_click_on", json!({"window": 1}), "either the name or the id"),
             ("computer_click_on", json!({"name": "a", "id": 1}), "either the name or the id"),
-            ("computer_key", json!({"key": "Return"}), "expected `text`"),
+            ("computer_key", json!({"key": "Return"}), "`text`"),
             ("computer_scroll", json!({"direction": "up"}), "`scroll_direction`"),
         ] {
             let (asked, result) = call(done(), tool, arguments).await;

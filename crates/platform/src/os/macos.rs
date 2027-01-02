@@ -12,11 +12,13 @@ use core_foundation::base::TCFType;
 use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::string::{CFString, CFStringRef};
-use enigo::{Enigo, Key, NewConError, Settings};
+use enigo::{Axis, Button, Enigo, Key, NewConError, Settings};
+use image::RgbaImage;
 
-use super::{Control, Os, Permission, Permissions};
+use super::{Control, OpenWindow, Os, Permission, Permissions};
 
 mod apps;
+mod background;
 mod elements;
 mod window_list;
 
@@ -96,6 +98,36 @@ impl Os for MacOs {
 
     fn press(element: &Self::Element) -> Result<Pressed, Error> {
         elements::press(element)
+    }
+
+    fn windows() -> Result<Vec<OpenWindow>, Error> {
+        Ok(background::windows())
+    }
+
+    fn capture_window(window: &OpenWindow) -> Result<RgbaImage, Error> {
+        background::capture(window)
+    }
+
+    fn click_in(
+        window: &OpenWindow,
+        at: (i32, i32),
+        button: Button,
+        count: u32,
+        modifiers: &[Key],
+    ) -> Result<(), Error> {
+        background::click(window, at, button, count, modifiers)
+    }
+
+    fn scroll_in(window: &OpenWindow, at: (i32, i32), amount: i32, axis: Axis, modifiers: &[Key]) -> Result<(), Error> {
+        background::scroll(window, at, amount, axis, modifiers)
+    }
+
+    fn type_in(window: &OpenWindow, character: char) -> Result<(), Error> {
+        background::type_character(window, character)
+    }
+
+    fn press_in(window: &OpenWindow, keys: &[Key]) -> Result<(), Error> {
+        background::press(window, keys)
     }
 
     fn front_window() -> Option<Window> {
