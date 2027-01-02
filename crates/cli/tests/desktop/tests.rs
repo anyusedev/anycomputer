@@ -1,5 +1,6 @@
 //! The tests, shared by macOS and Linux.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -471,16 +472,6 @@ fn pauses_when_a_person_moves_the_pointer(probe: &Probe) {
         wait_for(ARRIVAL, || (probe.pointer() == moved_to).then_some(())).expect("the pointer to move");
     };
 
-    // The extension for Claude Desktop sets this variable, to either value.
-    let with_variable =
-        |value| Agent::new(probe, Client::stdio_with(&[], &[("ANYCOMPUTER_NO_TAKEOVER_DETECTION", value)]));
-
-    // One server at a time: on macOS, the first screenshot of another one takes 30 seconds.
-    let mut agent = with_variable("false");
-    take_over(&mut agent);
-    agent.client.call_err("computer_left_click", json!({}));
-    drop(agent);
-
     let mut agent = Agent::stdio(probe, &[]);
     take_over(&mut agent);
     agent.client.call_err("computer_left_click", json!({}));
@@ -492,14 +483,10 @@ fn pauses_when_a_person_moves_the_pointer(probe: &Probe) {
     drop(agent);
 
     // Unless that is turned off.
-    let by_argument = || Agent::stdio(probe, &["--no-takeover-detection"]);
-    let by_variable = || with_variable("true");
-    for start in [&by_argument as &dyn Fn() -> _, &by_variable] {
-        let mut agent = start();
-        take_over(&mut agent);
-        agent.call("computer_left_click", json!({}));
-        expect(probe, buttons, vec![Some((Button::Left, 1, NONE)), None]);
-    }
+    let mut agent = Agent::stdio(probe, &["--no-takeover-detection"]);
+    take_over(&mut agent);
+    agent.call("computer_left_click", json!({}));
+    expect(probe, buttons, vec![Some((Button::Left, 1, NONE)), None]);
 }
 
 fn stopping_the_server_stops_the_agent(probe: &Probe) {
@@ -635,6 +622,60 @@ fn click_and_type(agent: &mut Agent) {
     expect_text(probe, "Over HTTP");
 }
 
+/// The left, right, top and bottom of the app's yellow notice. Other things on the
+/// screen can be just as yellow, such as an icon or the wallpaper, but only the
+/// notice has many wide rows that start and end at the same place.
+fn yellow_notice(screen: &RgbaImage) -> Option<(u32, u32, u32, u32)> {
+    // #fef3c7, which a Mac's screenshot has in the colours of its display.
+    let yellow = |x, y| {
+        let [r, g, b, _] = screen.get_pixel(x, y).0;
+        r > 225 && g > 210 && (25..100).contains(&(i32::from(r) - i32::from(b)))
+    };
+    let mut rows = HashMap::<(u32, u32), Vec<u32>>::new();
+    for y in 0..screen.height() {
+        let mut start = None;
+        for x in 0..=screen.width() {
+            if x < screen.width() && yellow(x, y) {
+                start.get_or_insert(x);
+            } else if let Some(left) = start.take()
+                && x - left > 300
+            {
+                rows.entry((left, x - 1)).or_default().push(y);
+            }
+        }
+    }
+    let ((left, right), rows) = rows.into_iter().max_by_key(|(_, rows)| rows.len())?;
+    (rows.len() >= 10).then(|| (left, right, rows[0], rows[rows.len() - 1]))
+}
+
+/// Click the second button in the app's yellow notice, like a person: through a
+/// server that doesn't belong to the app.
+fn resume_and_ignore_the_mouse(shot: (i32, i32)) {
+    let mut person = Client::stdio(&["--no-takeover-detection"]);
+    // On macOS, the server's own screenshot would take 30 seconds while the app runs.
+    let mut screen = || {
+        if !cfg!(target_os = "macos") {
+            return decode(&person.call("computer_screenshot", json!({})));
+        }
+        let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("screen.png");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        assert!(Command::new("screencapture").arg("-x").arg(&file).status().unwrap().success());
+        image::open(file).unwrap().into_rgba8()
+    };
+    // A debug build takes up to 2 seconds for each look at the screen.
+    let (x, y) = wait_for(Duration::from_secs(30), || {
+        let screen = screen();
+        let (left, right, top, bottom) = yellow_notice(&screen)?;
+        // Where the button is in the notice, as a part of the whole screen.
+        let x = (left + (right - left) / 2) as f64 / screen.width() as f64;
+        let y = (top as f64 + (bottom - top) as f64 * 0.66) / screen.height() as f64;
+        Some((x, y))
+    })
+    .expect("the app's window to say that the mouse paused control");
+    let coordinate = [(x * shot.0 as f64) as i32, (y * shot.1 as f64) as i32];
+    person.call("computer_left_click", json!({"coordinate": coordinate}));
+}
+
 /// Where the app serves MCP.
 const APP_PORT: u16 = 8765;
 
@@ -684,12 +725,21 @@ fn app_drives_the_desktop(probe: &Probe) {
     let keymap = probe.keymap();
 
     let data = AppData::new();
-    let server = Command::new(app).env("XDG_DATA_HOME", &data.folder).stdin(Stdio::null()).spawn().unwrap();
-    wait_for(Duration::from_secs(30), || app_answers().then_some(())).expect("the app to start its server");
-    let token = std::fs::read_to_string(data.folder.join("dev.anyuse.anycomputer/token")).unwrap();
-
-    let mut agent = Agent::new(probe, Client::http(APP_PORT, token.trim(), server));
+    std::fs::create_dir_all(data.settings.parent().unwrap()).unwrap();
+    let start = |settings: &str| {
+        std::fs::write(&data.settings, settings).unwrap();
+        let server = Command::new(&app).env("XDG_DATA_HOME", &data.folder).stdin(Stdio::null()).spawn().unwrap();
+        wait_for(Duration::from_secs(30), || app_answers().then_some(())).expect("the app to start its server");
+        let token = std::fs::read_to_string(data.folder.join("dev.anyuse.anycomputer/token")).unwrap();
+        Agent::new(probe, Client::http(APP_PORT, token.trim(), server))
+    };
+    // Moving the mouse doesn't pause it, as someone may have set in the window.
+    let mut agent = start(r#"{"pause_on_mouse_move": false}"#);
     click_and_type(&mut agent);
+    let moved_to = (probe.origin.0 + 150, probe.origin.1 + 90);
+    probe.move_pointer(moved_to);
+    wait_for(ARRIVAL, || (probe.pointer() == moved_to).then_some(())).expect("the pointer to move");
+    agent.call("computer_left_click", json!({}));
 
     // It keeps agents off its own window, wherever that opened. Scrolling is
     // harmless everywhere else.
@@ -716,6 +766,29 @@ fn app_drives_the_desktop(probe: &Probe) {
     // It cleans up when it is asked to stop.
     agent.client.stop(Stop::Terminate);
     let saved = std::fs::read_to_string(&data.settings).unwrap();
+
+    // Without that setting, moving the mouse does pause it.
+    let mut agent = start("{}");
+    click_and_type(&mut agent);
+    probe.move_pointer(moved_to);
+    wait_for(ARRIVAL, || (probe.pointer() == moved_to).then_some(())).expect("the pointer to move");
+    let reason = agent.client.call_err("computer_screenshot", json!({}));
+    assert!(reason.contains("moved the mouse"), "{reason}");
+
+    // Its window opens then. The person chooses not to pause for that again,
+    // and what had the keyboard before gets it back.
+    resume_and_ignore_the_mouse(agent.shot);
+    wait_for(ARRIVAL, || (!agent.client.try_call("computer_cursor_position", json!({})).is_error()).then_some(()))
+        .expect("the button to resume control");
+    std::thread::sleep(Duration::from_secs(1)); // for the window to close
+    // Window managers on Linux don't know the probe's window, so can't go back to it.
+    #[cfg(target_os = "linux")]
+    probe.focus();
+    agent.call("computer_type", json!({"text": "back"}));
+    wait_for(ARRIVAL, || probe.text().ends_with("back").then_some(()))
+        .expect("the text to arrive in the window before");
+    agent.client.stop(Stop::Terminate);
+
     assert!(saved.contains(r#""paused": true"#), "the app forgot that control was paused: {saved}");
     #[cfg(target_os = "linux")]
     assert!(probe.keymap() == keymap, "the app left the keyboard layout changed");

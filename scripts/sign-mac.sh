@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Sign and notarize the Mac app and the CLI inside it, and pack them for a
-# release. The CLI is also packed on its own, and goes into the extension for
-# Claude Desktop, with the one for Windows.
+# release. The CLI also goes into the extension for Claude Desktop, with the one
+# for Windows.
 #
-#   scripts/sign-mac.sh <folder with anycomputer.app> <version> <folder for the packages>
+#   scripts/sign-mac.sh <folder> <version> <folder for the packages>
 #
-# The last folder has to have anycomputer-cli-windows-x86_64.exe already.
+# The first folder has to have anycomputer.app, and the CLI for Windows as
+# anycomputer.exe.
 #
 # Needs a Developer ID Application certificate with its private key, as base64 of
 # a .p12 file, in APPLE_CERTIFICATE, and its APPLE_CERTIFICATE_PASSWORD. For the
@@ -21,10 +22,9 @@ cd "$(dirname "$0")/.."
 team=EV27867DV2 app_id=dev.anyuse.anycomputer cli_id=dev.anyuse.anycomputer.cli
 fail() { echo "$*" >&2; exit 1; }
 
-for file in anycomputer.app anycomputer.app/Contents/MacOS/anycomputer; do
+for file in anycomputer.app anycomputer.app/Contents/MacOS/anycomputer anycomputer.exe; do
   if [ ! -e "$unsigned/$file" ] || [ -L "$unsigned/$file" ]; then fail "$unsigned/$file is missing, or a link."; fi
 done
-[ -f "$packages/anycomputer-cli-windows-x86_64.exe" ] || fail "The CLI for Windows is missing."
 
 # The keychains that are searched now, to put them back in the end.
 list=$(security list-keychains -d user | sed 's/^ *"//; s/"$//')
@@ -100,8 +100,8 @@ echo "Notarizing the disk image"
 notarize "$dmg"
 rm "$work/notarization.p8"
 xcrun stapler staple -q "$dmg"
-scripts/package.sh "$work" "$work/both/anycomputer" "$packages"
-scripts/package-mcpb.sh "$work/both/anycomputer" "$packages/anycomputer-cli-windows-x86_64.exe" "$packages/anycomputer.mcpb"
+scripts/package.sh "$work" "$packages"
+scripts/package-mcpb.sh "$work/both/anycomputer" "$unsigned/anycomputer.exe" "$packages/anycomputer.mcpb"
 
 # --- What Macs check before they open it, on the copies that people download
 
@@ -119,9 +119,7 @@ check_app() { # <app>
     || fail "$1 is not version $version."
 }
 tar -xzf "$packages/anycomputer-macos.app.tar.gz" -C "$work/check"
-tar -xzf "$packages/anycomputer-cli-macos.tar.gz" -C "$work/check"
 check_app "$work/check/anycomputer.app"
-check "$work/check/anycomputer" $cli_id
 unzip -q "$packages/anycomputer.mcpb" -d "$work/check-mcpb"
 check "$work/check-mcpb/server/anycomputer" $cli_id
 check "$packages/anycomputer-macos.dmg" $app_id.dmg

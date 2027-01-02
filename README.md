@@ -89,8 +89,8 @@ downscaled screenshots → full resolution. Failures come back as tool errors
   **Ctrl+Shift+Esc** (Linux). The hotkey only pauses; resuming is a
   deliberate click.
 - **Human takeover**: if the pointer moves between agent actions (you
-  grabbed the mouse), control pauses until you resume. The
-  [extension for Claude Desktop](#claude-desktop) has this off by default.
+  grabbed the mouse), control pauses and the app's window opens, where you can
+  resume. You can turn this off there, but agents can't.
 - **Cancelling stops an action halfway**: when the MCP client cancels a call,
   it ends within about a second, and held keys and buttons are let go.
 - **Agents can't operate the app itself**: clicks, drags and scrolls on its
@@ -128,8 +128,8 @@ version. AI tools can start it from there:
 
 ## Updates
 
-The app and the CLI from a [release](https://github.com/anyusedev/anycomputer/releases)
-can update themselves. The builds in the next section can't.
+The app from a [release](https://github.com/anyusedev/anycomputer/releases)
+updates itself. The builds in the next section can't.
 
 - **App**: it looks for a new release when it starts and every 6 hours. It
   installs one, which restarts the app, once no agent has done anything for 10
@@ -137,14 +137,13 @@ can update themselves. The builds in the next section can't.
   menu. The same menu can check, or update right away. Updates to the `.deb`
   package wait for you, as they need your password, and so do updates to a Mac
   app that your account may not change.
-- **CLI**: the one in the app updates with it. If you downloaded it on its own, run
-  `anycomputer update`. Servers that are already running keep the old version
-  until your MCP client starts them again.
+- **The `anycomputer` command**: it is in the app, so it updates with it. Servers
+  that are already running keep the old version until your MCP client starts
+  them again.
+- **Extension for Claude Desktop**: it runs what is in the app, so it is up to
+  date when the app is.
 
-- **Extension for Claude Desktop**: it doesn't update itself. Install the
-  `.mcpb` file of the new release over it.
-
-The app and the CLI only install files that are signed with both of the project's
+The app only installs files that are signed with both of the project's
 update keys, for the version that was announced. One key is Ed25519, and the
 other SLH-DSA, which a quantum computer can't forge either. The most an agent can
 do is click the tray menu, and so install that release earlier.
@@ -156,12 +155,12 @@ again. Those that use the binary just go on.
 
 Every push to `main` and every pull request runs the `presubmit` GitHub
 Actions workflow. Its run page has four builds to download (and
-`anycomputer-macos-tests`, which only the workflow uses):
+`anycomputer-macos-tests` and `cli-windows`, which only the workflow uses):
 
-- `anycomputer-macos`: a universal (Apple Silicon + Intel) `.dmg`, the
-  same app as a `.tar.gz`, and the CLI.
-- `anycomputer-windows`: an x64 installer (`-setup.exe`) and the CLI.
-- `anycomputer-linux`: `.deb`, AppImage, and the CLI.
+- `anycomputer-macos`: a universal (Apple Silicon + Intel) `.dmg`, and the
+  same app as a `.tar.gz`.
+- `anycomputer-windows`: an x64 installer (`-setup.exe`).
+- `anycomputer-linux`: `.deb` and AppImage.
 - `anycomputer-mcpb`: the [extension for Claude Desktop](#claude-desktop).
 
 The macOS app is ad-hoc signed, not notarized, so macOS blocks the
@@ -216,6 +215,9 @@ starts the `anycomputer-app` next to it if none is running:
 cargo run -p anycomputer-cli -- stdio
 ```
 
+The icon files in `app/src-tauri/icons` are drawn from the two SVGs in its `src`
+folder by `scripts/render-icons.mjs`, which needs [Playwright](https://playwright.dev).
+
 ### Without the app
 
 The binary can also control the computer by itself. Then there is no frame
@@ -233,8 +235,7 @@ anycomputer http --port 8765
 
 `http` prints a fresh token unless you pass `--token` or set
 `ANYCOMPUTER_TOKEN`. Other flags for both: `--display <index>`, `--max-width`,
-`--max-height`, `--no-takeover-detection` (or
-`ANYCOMPUTER_NO_TAKEOVER_DETECTION=true`).
+`--max-height`, `--no-takeover-detection`.
 
 ### macOS permissions
 
@@ -288,26 +289,20 @@ the roadmap).
 
 ### Claude Desktop
 
-Download `anycomputer.mcpb` from the
-[latest release](https://github.com/anyusedev/anycomputer/releases/latest), and
-drag it onto **Settings → Extensions** in Claude Desktop. It has everything in
-it, for macOS and Windows, so the app isn't needed.
+1. Install the anycomputer app and open it once. On a Mac, keep it in the
+   Applications folder and grant the [two permissions](#macos-permissions).
+2. Download `anycomputer.mcpb` from the
+   [latest release](https://github.com/anyusedev/anycomputer/releases/latest),
+   and drag it onto **Settings → Extensions** in Claude Desktop.
 
-- **macOS permissions**: the first time Claude takes a screenshot or clicks,
-  macOS asks for the [two permissions](#macos-permissions). Claude Desktop
-  starts the server as a program of its own, so allow **anycomputer**, not
-  Claude. After allowing it to record the screen, restart Claude Desktop. If
-  you also have the app, macOS lists the two separately.
-- **To stop Claude**, stop its reply. If an action still goes on, turn off the
-  extension: we haven't checked that Claude Desktop cancels a running action.
-  The extension doesn't use the app yet, so there is no frame around the screen,
-  pause button or log.
-- **Moving the mouse doesn't pause control**, unlike elsewhere, because you
-  move it to approve what Claude does. If you let Claude use the tools without
-  asking, turn off **Keep going when you move the mouse** in the extension's
-  settings. Once Claude has used the mouse, it then checks before each action
-  whether you moved it. If so, it refuses to go on until you turn the extension
-  off and on again.
+The extension only connects Claude to the app. It runs the `anycomputer`
+executable inside the installed app, so it never has to be updated itself. If
+the app isn't installed, Claude says so as soon as it tries to use it. After
+installing the app, restart Claude Desktop.
+
+- **Approving actions with the mouse pauses control**, as the app takes that for
+  you taking over. Its window then opens: choose **Resume, and don't pause when
+  I move the mouse**.
 - **Claude can click in Claude Desktop too**, including on its settings and
   approval buttons, as far as Claude Desktop lets it. Keep that in mind before
   you allow clicks without asking.
@@ -412,15 +407,15 @@ Xvfb, and on Windows. Checked by hand only, on macOS 27: the on-screen
 indicator, and the refusals without the two permissions. Not tested yet:
 several monitors, and scaled displays on Windows.
 
-`scripts/test-mcpb.mjs` unpacks the extension for Claude Desktop and starts its
+`scripts/test-mcpb.mjs` unpacks the extension for Claude Desktop, starts its
 server with the code that Claude Desktop uses for that, and takes a screenshot.
-CI runs it on macOS and Windows.
+CI runs it on macOS and Windows, with and without the app installed.
 
 `scripts/test-update.sh` builds an old and a new version and checks that the old
-app and CLI turn into the new ones: not while an agent is active, not with a
-changed file or only one valid signature, and without forgetting that control was
-paused. The CLI in the app has to turn into the new one too, even while it is
-running. The script needs `minisign` 2. CI runs it on macOS, Ubuntu and Windows.
+app, and the CLI in it, turn into the new ones, even while the CLI is running:
+not while an agent is active, not with a changed file or only one valid
+signature, not into an older version, and without forgetting that control was
+paused. The script needs `minisign` 2. CI runs it on macOS, Ubuntu and Windows.
 
 On macOS, the screen recording permission takes effect after the app
 restarts; the one to control the Mac takes effect immediately.

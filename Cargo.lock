@@ -110,6 +110,8 @@ dependencies = [
  "anycomputer-release",
  "anyhow",
  "libc",
+ "objc2",
+ "objc2-app-kit",
  "semver",
  "serde",
  "serde_json",
@@ -130,28 +132,21 @@ version = "0.1.0"
 dependencies = [
  "anycomputer-mcp",
  "anycomputer-platform",
- "anycomputer-release",
  "anyhow",
  "base64 0.22.1",
  "block2",
  "clap",
  "dirs",
  "dispatch2",
- "flate2",
  "image",
  "objc2",
  "objc2-app-kit",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation",
- "reqwest",
  "rmcp",
  "rustls",
- "self-replace",
- "semver",
- "serde",
  "serde_json",
- "tar",
  "tokio",
  "tokio-util",
  "tracing",
@@ -3247,6 +3242,7 @@ checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
 dependencies = [
  "bitflags 2.13.2",
  "block2",
+ "libc",
  "objc2",
  "objc2-core-foundation",
  "objc2-foundation",
@@ -4539,17 +4535,6 @@ dependencies = [
  "rustc-hash",
  "servo_arc 0.5.0",
  "smallvec",
-]
-
-[[package]]
-name = "self-replace"
-version = "1.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "609c5606d9d357b26e4ee1a7a01beac396628d0fa01ebbade2a09cefb88e65af"
-dependencies = [
- "fastrand",
- "tempfile",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

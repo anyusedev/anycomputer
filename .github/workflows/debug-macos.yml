@@ -1,0 +1,41 @@
+name: debug-macos
+# Temporary: what does the app's window look like on macOS 27 after the mouse moved?
+on:
+  push:
+    branches: [claude/project-thread-860fzu]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  look:
+    runs-on: xcode-27
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: anycomputer-{macos,macos-tests}
+          path: dist
+          merge-multiple: true
+          run-id: 53328225759
+          github-token: ${{ github.token }}
+      - run: |
+          tar -xzf dist/tests-arm64.tar.gz
+          tar -xzf dist/anycomputer-macos-app.tar.gz
+          sudo sqlite3 -header "/Library/Application Support/com.apple.TCC/TCC.db" "
+            CREATE TEMP TABLE granted AS SELECT * FROM access WHERE client_type = 1 AND auth_value = 2
+              GROUP BY service, indirect_object_identifier;
+            UPDATE granted SET client = 'dev.anyuse.anycomputer', client_type = 0, csreq = NULL;
+            INSERT OR REPLACE INTO access SELECT * FROM granted;"
+          sudo pkill -x tccd || true
+          mkdir shots
+          (for i in $(seq -w 1 60); do screencapture -x "shots/$i.png"; date +%T.%N > "shots/$i.txt"; sleep 1; done) &
+          ANYCOMPUTER_APP="$PWD/anycomputer.app/Contents/MacOS/anycomputer-app" tests/desktop --ignored app_drives_the_desktop || true
+          kill %1 || true
+          find . -name screen.png -not -path './shots/*' -exec cp {} shots/last.png \;
+          system_profiler SPDisplaysDataType
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shots
+          path: shots

@@ -53,7 +53,7 @@ jobs:
           . scripts/update-keys-lib.sh
           export_build_keys
           scripts/build-app.sh --bundles deb,appimage -- --locked
-          scripts/package.sh target/release target/app-binary/anycomputer packages
+          scripts/package.sh target/release packages
       - uses: actions/upload-artifact@v4
         with:
           name: packages-linux
@@ -75,11 +75,17 @@ jobs:
           . scripts/update-keys-lib.sh
           export_build_keys
           scripts/build-app.sh --bundles nsis -- --locked
-          scripts/package.sh target/release target/app-binary/anycomputer.exe packages
+          scripts/package.sh target/release packages
       - uses: actions/upload-artifact@v4
         with:
           name: packages-windows
           path: packages/*
+          if-no-files-found: error
+      # For the extension for Claude Desktop.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-windows
+          path: target/app-binary/anycomputer.exe
           if-no-files-found: error
 
   # Apart from the builds, which run code from many packages that could take the
@@ -133,17 +139,23 @@ jobs:
         with:
           name: packages-windows
           path: ${{ runner.temp }}/built/packages-windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: cli-windows
+          path: ${{ runner.temp }}/built/cli-windows
       - name: Unpack
         run: |
           cd "$RUNNER_TEMP"
           mkdir packages unsigned
           # By name, so that nothing else a build may bring along gets into the release.
-          for file in linux/anycomputer-linux-x86_64.{AppImage,deb} linux/anycomputer-cli-linux-x86_64.tar.gz \
-            windows/anycomputer-windows-x86_64-setup.exe windows/anycomputer-cli-windows-x86_64.exe; do
+          for file in linux/anycomputer-linux-x86_64.{AppImage,deb} windows/anycomputer-windows-x86_64-setup.exe; do
             cp "built/packages-$file" packages
           done
-          tar -xzf built/unsigned-macos/unsigned.tar.gz -C unsigned
-      - name: Sign and notarize the Mac app and CLI
+          # Only the app. Otherwise the archive could bring a link for `cp` to
+          # follow, which would replace a script that gets the keys.
+          tar -xzf built/unsigned-macos/unsigned.tar.gz -C unsigned anycomputer.app
+          cp built/cli-windows/anycomputer.exe unsigned
+      - name: Sign and notarize the Mac app
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -165,8 +177,8 @@ jobs:
         run: |
           scripts/verify-packages.sh "$VERSION" "$RUNNER_TEMP/packages" > "$RUNNER_TEMP/accepted"
           cat "$RUNNER_TEMP/accepted"
-          # One for each system and processor, for the app and for the CLI.
-          [ "$(wc -l < "$RUNNER_TEMP/accepted")" -eq 9 ]
+          # One for each package, and two for the Mac's, as it has both processors.
+          [ "$(wc -l < "$RUNNER_TEMP/accepted")" -eq 5 ]
       - name: Draft the release
         env:
           GH_TOKEN: ${{ github.token }}

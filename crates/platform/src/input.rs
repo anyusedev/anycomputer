@@ -346,5 +346,10 @@ fn with_held(e: &mut Enigo, keys: &[Key], f: impl FnOnce(&mut Enigo) -> Result<(
 }
 
 pub(crate) fn input_err(e: enigo::InputError) -> Error {
-    Error::Input(e.to_string())
+    use enigo::InputError::{Mapping, Unmapping};
+    match e {
+        // These name the key, and failures go into the log.
+        Mapping(_) | Unmapping(_) => Error::Input("no free place on the keyboard for a character".into()),
+        e => Error::Input(e.to_string()),
+    }
 }

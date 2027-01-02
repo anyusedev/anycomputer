@@ -1,5 +1,5 @@
-//! Checks that a package is from an anycomputer release, for the app and for
-//! `anycomputer update`.
+//! Checks that a package is from an anycomputer release, before the app updates
+//! itself with it.
 //!
 //! Every package has two signatures, and both have to be valid. Ed25519 has
 //! been studied for long, but a large quantum computer could forge it. SLH-DSA
@@ -10,8 +10,6 @@
 //! that says what to update to. For older keys, that stays the release that was
 //! the last to be signed with them, and the first to know the next ones. So a
 //! copy that missed it installs that one first, and then the latest.
-
-use std::collections::HashMap;
 
 use anyhow::{Context, ensure};
 use base64::Engine;
@@ -75,13 +73,6 @@ impl<'a> Keys<'a> {
         };
         Ok(format!("latest-{}-{}.json", id(self.ed25519)?, id(self.post_quantum)?))
     }
-}
-
-/// What is known about a release.
-#[derive(Deserialize)]
-pub struct Latest {
-    pub version: Version,
-    pub platforms: HashMap<String, Package>,
 }
 
 /// One package of a release.
