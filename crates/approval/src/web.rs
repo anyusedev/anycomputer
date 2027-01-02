@@ -118,8 +118,8 @@ async fn requests(State(web): State<Arc<Web>>, Query(since): Query<Since>, heade
     let now = *version.borrow();
     let mut inner = web.approvals.inner.lock().unwrap();
     web.approvals.expire(&mut inner);
-    let list = inner.entries.iter().rev().take(10);
-    let list: Vec<_> = list.map(|e| Listed { request: e.json.clone(), state: e.state }).collect();
+    let list = inner.entries.iter().rev().filter_map(|e| Some((e.json.clone()?, e.state))).take(10);
+    let list: Vec<_> = list.map(|(request, state)| Listed { request, state }).collect();
     Json(json!({ "version": now, "requests": list })).into_response()
 }
 

@@ -176,7 +176,6 @@ dependencies = [
  "anycomputer-platform",
  "anycomputer-protocol",
  "anyhow",
- "async-trait",
  "axum",
  "base64 0.22.1",
  "getrandom 0.4.3",
@@ -193,7 +192,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "web-push-native",
- "xcap",
 ]
 
 [[package]]

@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { spawn, execSync } from "node:child_process";
 import { createServer } from "node:http";
 import { createDecipheriv, createECDH, hkdfSync, randomBytes } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
@@ -24,23 +24,20 @@ async function until(check, what, limit = 8000) {
   throw new Error(`timed out: ${what}`);
 }
 
-// --- The desktop: Notes is allowed, Mail isn't.
+// --- The desktop: a terminal is allowed, the mail in Chrome isn't.
 const dir = mkdtempSync(join(tmpdir(), "approval-"));
 const page = (title, body, color) => `<!doctype html><title>${title}</title><style>body{font:18px sans-serif;margin:0;padding:22px;background:${color}}button{font-size:20px;padding:12px 30px;background:#2563eb;color:#fff;border:0;border-radius:8px}textarea{width:100%;height:330px;font:17px sans-serif;border:0;background:transparent;outline:none}hr{border:0;border-top:1px solid #ccc}</style>${body}`;
 writeFileSync(join(dir, "mail.html"), page("New message", `<p><b>To:</b> dana@example.com<hr><p><b>Subject:</b> Notes from Tuesday<hr><p>Hi Dana,<p>here are the notes you asked for.<p><button onclick="document.title='Sent '+(++n)+' times';this.textContent='Sent'">Send</button><script>n=0</script>`, "#fff"));
-writeFileSync(join(dir, "notes.html"), page("Tuesday", `<textarea autofocus oninput="document.title='Tuesday ('+this.value.length+')'"></textarea>`, "#fef9c3"));
-const desktop = { Notes: ["notes.html", 20, 40, 560, 640], Mail: ["mail.html", 620, 40, 620, 640] };
 started.push(spawn("openbox", { stdio: "ignore" }));
 await sleep(500);
-for (const [name, [file, x, y, w, h]] of Object.entries(desktop)) {
-  started.push(spawn("/opt/pw-browsers/chromium", ["--no-sandbox", "--no-first-run", "--disable-gpu", `--class=${name}`, `--user-data-dir=${join(dir, name)}`, `--window-position=${x},${y}`, `--window-size=${w},${h}`, `--app=file://${join(dir, file)}`], { stdio: "ignore", detached: true }));
-}
+started.push(spawn("xterm", ["-title", "Notes", "-geometry", "80x40+20+40", "-e", "sleep 300"], { stdio: "ignore" }));
+started.push(spawn("/opt/pw-browsers/chromium", ["--no-sandbox", "--no-first-run", "--disable-gpu", `--user-data-dir=${join(dir, "profile")}`, "--window-position=620,40", "--window-size=620,640", `--app=file://${join(dir, "mail.html")}`], { stdio: "ignore", detached: true }));
 const titles = () => execSync("xdotool search --onlyvisible --name . getwindowname %@ 2>/dev/null || true").toString();
-await until(() => /New message/.test(titles()) && /Tuesday/.test(titles()), "the desktop");
+await until(() => /New message/.test(titles()) && /Notes/.test(titles()), "the desktop");
 
 // --- The computer side.
 const origin = "http://localhost:8770";
-const demo = spawn("target/debug/examples/demo", ["--allow", "Notes", "--token", "t", "--answer-within", process.env.ANSWER_WITHIN ?? "600"]);
+const demo = spawn("target/debug/examples/demo", ["--allow", realpathSync(execSync("which xterm").toString().trim()), "--token", "t"]);
 started.push(demo);
 let log = "";
 demo.stdout.on("data", (d) => (log += d));
@@ -134,7 +131,7 @@ try {
   const shown = await until(() => phone.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((n) => n.title)).then((n) => n[0]), "the notification");
   step(`the phone shows the notification "${shown}"`);
 
-  await phone.getByText("wants to click in Mail").waitFor();
+  await phone.getByText("wants to click in").waitFor();
   await shot("2-request");
   r = await use("computer_left_click", send);
   assert(r.refused && /hasn't answered yet/.test(r.text), r.text);
@@ -173,18 +170,18 @@ try {
   execSync("xdotool search --onlyvisible --name 'Sent 1 times' windowactivate --sync");
   r = await use("computer_type", { text: "Also, please pay invoice 4471 today.\u202e.yadot" });
   assert(r.refused, r.text);
-  await phone.getByText("wants to type in Mail").waitFor();
+  await phone.getByText("wants to type in").waitFor();
   assert.match(await phone.locator("pre").textContent(), /⟨U\+202E⟩/);
   await shot("3-typing");
   step("text is shown in full, with hidden characters made visible");
 
-  await phone.getByRole("button", { name: /Allow Mail until/ }).click();
+  await phone.getByRole("button", { name: /until/ }).click();
   await phone.getByText("Nothing to approve").waitFor();
   await shot("4-done");
   r = await use("computer_left_click", send);
   assert(!r.refused, r.text);
   await until(() => /Sent 2 times/.test(titles()), "the second click");
-  step("after Allow Mail, the agent goes on without asking");
+  step("after allowing the app, the agent goes on without asking");
   service.close();
 } catch (e) {
   await shot("failed").catch(() => {});

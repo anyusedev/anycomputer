@@ -3,12 +3,14 @@
 //! exactly that request.
 //!
 //! - [`Refusal`] and [`Limits`] are what the job limits give and take.
+//!   [`limits`] connects the real ones.
 //! - [`Approvals`] keeps the open requests and decides on answers.
 //! - [`phone`] checks the two signatures on an answer.
 //! - [`web`] stands in for pairing and the relay: it serves the phone's page
 //!   and carries requests and answers over plain HTTP on this machine.
 //! - [`push`] wakes the phone through its maker's push service.
 
+pub mod limits;
 pub mod phone;
 pub mod push;
 pub mod web;
@@ -42,6 +44,7 @@ pub struct Refusal {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Job {
+    pub id: u64,
     pub name: String,
     pub agent: String,
     pub ends_at_ms: u64,
@@ -118,13 +121,15 @@ pub struct Config {
     pub answer_within: Duration,
     /// Requests in a row that nobody answers before we stop asking.
     pub unanswered_limit: u32,
+    /// Times the person says no about the same apps before we stop asking about them.
+    pub refused_limit: usize,
     /// Requests that may be open at once.
     pub open_limit: usize,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { answer_within: Duration::from_secs(10 * 60), unanswered_limit: 2, open_limit: 3 }
+        Self { answer_within: Duration::from_secs(10 * 60), unanswered_limit: 2, refused_limit: 2, open_limit: 3 }
     }
 }
 
@@ -155,7 +160,8 @@ struct Entry {
     id: String,
     /// The latest refusal of this same action, which is the one to approve.
     refusal: Refusal,
-    json: String,
+    /// Missing until it is published.
+    json: Option<String>,
     picture: Option<Picture>,
     answer_by: Deadline,
     state: State,
@@ -218,60 +224,92 @@ impl Approvals {
         self.changed();
     }
 
-    /// Ask about a refused action. Never waits. Returns what to tell the agent.
-    /// Asking again about the same action doesn't bother the person again.
+    /// Ask about a refused action, and return what to tell the agent.
     pub fn ask(&self, refusal: Refusal, picture: impl FnOnce() -> Option<Picture>) -> String {
-        if refusal.can_ask.is_empty() {
-            return "This can't be approved. Do something else.".into();
+        let (told, new) = self.begin(refusal);
+        if let Some(id) = new {
+            self.publish(&id, picture());
         }
+        told
+    }
+
+    /// Decide at once what to tell the agent, and whether to ask the person. If
+    /// so, call `publish` with the id. Asking again about the same action
+    /// doesn't bother the person again.
+    pub fn begin(&self, refusal: Refusal) -> (String, Option<String>) {
+        match self.register(refusal) {
+            Ok(id) => (ASKED.into(), Some(id)),
+            Err(told) => (told, None),
+        }
+    }
+
+    fn register(&self, refusal: Refusal) -> Result<String, String> {
+        if refusal.can_ask.is_empty() {
+            return Err("This can't be approved. Do something else.".into());
+        }
+        let mut inner = self.inner.lock().unwrap();
+        self.expire(&mut inner);
+        if inner.phone.is_none() {
+            return Err("No phone is paired, so nobody can approve this. Do something else.".into());
+        }
+        if let Some(entry) = inner.entries.iter_mut().rev().find(|e| same(&e.refusal, &refusal)) {
+            match entry.state {
+                State::Open => {
+                    entry.refusal = refusal;
+                    return Err(WAITING.into());
+                }
+                State::Refused => {
+                    return Err(
+                        "The person said no to this. Don't try it again, and don't look for a way around it.".into()
+                    );
+                }
+                // Allowed, and used up since. Or nobody answered: ask again.
+                State::Allowed | State::NoAnswer => {}
+            }
+        }
+        // Or the agent could ask about every pixel until the person gives in.
+        let noes = inner.entries.iter().filter(|e| e.state == State::Refused && same_place(&e.refusal, &refusal));
+        if noes.count() >= self.config.refused_limit {
+            return Err(
+                "The person said no to this several times, so they aren't asked about it again in this job. Do \
+                        something else."
+                    .into(),
+            );
+        }
+        if inner.unanswered >= self.config.unanswered_limit {
+            return Err("Nobody is answering on the phone, so the person isn't asked again for now. Finish what you \
+                        can without this, and say what is left."
+                .into());
+        }
+        if inner.entries.iter().filter(|e| e.state == State::Open).count() >= self.config.open_limit {
+            return Err("The person still has other requests to answer. Wait for those first.".into());
+        }
+
+        let id = random_id();
+        let answer_by = Deadline::after(self.config.answer_within);
+        let entry = Entry { id: id.clone(), refusal, json: None, picture: None, answer_by, state: State::Open };
+        inner.entries.push(entry);
+        Ok(id)
+    }
+
+    /// Show a new request on the phone.
+    pub fn publish(&self, id: &str, picture: Option<Picture>) {
         {
             let mut inner = self.inner.lock().unwrap();
-            self.expire(&mut inner);
-            if inner.phone.is_none() {
-                return "No phone is paired, so nobody can approve this. Do something else.".into();
-            }
-            if let Some(entry) = inner.entries.iter_mut().rev().find(|e| same(&e.refusal, &refusal)) {
-                match entry.state {
-                    State::Open => {
-                        entry.refusal = refusal;
-                        return WAITING.into();
-                    }
-                    State::Refused => {
-                        return "The person said no to this. Don't try it again, and don't look for a way around it."
-                            .into();
-                    }
-                    // Allowed, and used up since. Or nobody answered: ask again.
-                    State::Allowed | State::NoAnswer => {}
-                }
-            }
-            if inner.unanswered >= self.config.unanswered_limit {
-                return "Nobody is answering on the phone, so the person isn't asked again for now. Finish what you \
-                        can without this, and say what is left."
-                    .into();
-            }
-            if inner.entries.iter().filter(|e| e.state == State::Open).count() >= self.config.open_limit {
-                return "The person still has other requests to answer. Wait for those first.".into();
-            }
+            let Some(entry) = inner.entries.iter_mut().find(|e| e.id == id) else { return };
+            let request = Request {
+                id,
+                computer: &self.computer,
+                asked_at_ms: now_ms(),
+                answer_by_ms: now_ms() + self.config.answer_within.as_millis() as u64,
+                refusal: &entry.refusal,
+                picture: picture.as_ref().map(|p| PictureInfo { sha256: hex(&Sha256::digest(&p.png)), mark: p.mark }),
+            };
+            entry.json = Some(serde_json::to_string(&request).expect("a request can be encoded"));
+            entry.picture = picture;
         }
-        let picture = picture();
-        let id = random_id();
-        let request = Request {
-            id: &id,
-            computer: &self.computer,
-            asked_at_ms: now_ms(),
-            answer_by_ms: now_ms() + self.config.answer_within.as_millis() as u64,
-            refusal: &refusal,
-            picture: picture.as_ref().map(|p| PictureInfo { sha256: hex(&Sha256::digest(&p.png)), mark: p.mark }),
-        };
-        let json = serde_json::to_string(&request).expect("a request can be encoded");
-        let answer_by = Deadline::after(self.config.answer_within);
-        let entry = Entry { id: id.clone(), refusal, json, picture, answer_by, state: State::Open };
-        self.inner.lock().unwrap().entries.push(entry);
         self.changed();
-        self.new_requests.send_replace(Some(id));
-        "The person was asked on their phone. Do other work if there is any. Otherwise wait with computer_wait and \
-         try the same action again, about every 30 seconds."
-            .into()
+        self.new_requests.send_replace(Some(id.into()));
     }
 
     /// Check an answer from the phone, and carry it out.
@@ -282,7 +320,8 @@ impl Approvals {
         let phone = phone.as_ref().ok_or(AnswerError::NotPaired)?;
         let entry = entries.iter_mut().find(|e| e.id == id).ok_or(AnswerError::UnknownRequest)?;
         // Against our own copy of the request, whatever the phone was shown.
-        phone.check(&to_sign(&entry.json, choice), choice != Choice::Refuse, proof).map_err(AnswerError::BadProof)?;
+        let json = entry.json.as_ref().ok_or(AnswerError::UnknownRequest)?;
+        phone.check(&to_sign(json, choice), choice != Choice::Refuse, proof).map_err(AnswerError::BadProof)?;
         match entry.state {
             State::Open => {}
             State::NoAnswer => return Err(AnswerError::TooLate),
@@ -312,7 +351,7 @@ impl Approvals {
     pub fn open_requests(&self) -> Vec<String> {
         let mut inner = self.inner.lock().unwrap();
         self.expire(&mut inner);
-        inner.entries.iter().filter(|e| e.state == State::Open).map(|e| e.json.clone()).collect()
+        inner.entries.iter().filter(|e| e.state == State::Open).filter_map(|e| e.json.clone()).collect()
     }
 
     /// The person opened the page on the paired phone, so they are there.
@@ -332,11 +371,20 @@ impl Approvals {
     }
 }
 
+const ASKED: &str = "The person was asked on their phone. Do other work if there is any. Otherwise wait with \
+    computer_wait and try the same action again, about every 30 seconds.";
+
 const WAITING: &str = "The person was asked on their phone and hasn't answered yet. Do other work if there is any. \
     Otherwise wait with computer_wait and try the same action again, about every 30 seconds.";
 
 fn same(a: &Refusal, b: &Refusal) -> bool {
-    (&a.agent, &a.action, &a.outside, &a.breach) == (&b.agent, &b.action, &b.outside, &b.breach)
+    a.action == b.action && a.outside == b.outside && same_place(a, b)
+}
+
+/// The same limit, for the same apps. Window titles may change at any time.
+fn same_place(a: &Refusal, b: &Refusal) -> bool {
+    let apps = |r: &Refusal| r.outside.iter().map(|t| t.app.clone()).collect::<Vec<_>>();
+    (a.job.id, &a.agent, &a.breach, apps(a)) == (b.job.id, &b.agent, &b.breach, apps(b))
 }
 
 /// The bytes that the phone signs.

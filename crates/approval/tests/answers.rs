@@ -85,7 +85,7 @@ fn setup(config: Config) -> Setup {
 fn refusal(id: &str, text: &str) -> Refusal {
     Refusal {
         id: id.into(),
-        job: Job { name: "job".into(), agent: "agent".into(), ends_at_ms: 0 },
+        job: Job { id: 1, name: "job".into(), agent: "agent".into(), ends_at_ms: 0 },
         agent: "agent".into(),
         action: Action { name: "type".into(), detail: String::new(), text: Some(text.into()) },
         breach: String::new(),
@@ -245,4 +245,53 @@ fn an_answer_for_a_job_that_is_over_does_nothing() {
     let (id, request) = s.ask("job-is-over", "hello");
     let answered = s.approvals.answer(&id, ONCE, &s.phone.sign(&request, ONCE));
     assert_eq!(answered, Err(AnswerError::Limits("the job is over".into())));
+}
+
+#[test]
+fn an_agent_cannot_wear_the_person_down() {
+    let s = setup(Config::default());
+    for n in 0..2 {
+        let (id, request) = s.ask(&format!("{n}"), &format!("try {n}"));
+        s.approvals.answer(&id, Choice::Refuse, &s.phone.sign(&request, Choice::Refuse)).unwrap();
+    }
+    let told = s.approvals.ask(refusal("3", "try 3"), || None);
+    assert!(told.contains("no to this several times"), "{told}");
+    let mut other_job = refusal("4", "try 4");
+    other_job.job.id = 2;
+    s.approvals.ask(other_job, || None);
+    assert_eq!(s.approvals.open_requests().len(), 1);
+}
+
+/// With the real limits: the job's time is up, and the phone gives it more.
+#[tokio::test]
+async fn gives_a_real_job_more_time() {
+    use anycomputer_platform::{App, Controller, DisplaySelector, LocalComputer, NewJob, Over, ScreenshotBounds};
+    use anycomputer_protocol::Computer;
+    use anycomputer_protocol::v1::{Screenshot, perform_request, perform_response};
+
+    let controller = Arc::new(Controller::new(false));
+    let limits = controller.limits().clone();
+    let apps = vec![App { id: "notes".into(), name: "Notes".into() }];
+    let job = limits.start(NewJob { name: "job".into(), agent: None, apps, minutes: 1 }).unwrap();
+    limits.restore(anycomputer_platform::Job { ends_at_ms: 1, ..job });
+    assert_eq!(limits.job().unwrap().over, Some(Over::Time));
+
+    let approvals = Approvals::new("test", Config::default(), limits.clone());
+    let phone = FakePhone::new();
+    approvals.pair(phone.enrol());
+    anycomputer_approval::limits::connect(&limits, approvals.clone(), Arc::new(|_| Box::pin(async { None })));
+    let computer = LocalComputer::new(DisplaySelector::Primary, ScreenshotBounds::default(), controller, None);
+    let action = perform_request::Action::Screenshot(Screenshot {});
+    let Some(perform_response::Result::Error(error)) = computer.perform(action.into()).await.result else {
+        panic!("not refused")
+    };
+    assert!(error.message.contains("is over. The person was asked"), "{}", error.message);
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let request = approvals.open_requests().pop().expect("a request");
+    let parsed: serde_json::Value = serde_json::from_str(&request).unwrap();
+    assert_eq!(parsed["can_ask"], serde_json::json!([{"extend": {"minutes": 15}}, {"extend": {"minutes": 60}}]));
+    let more = Choice::Allow(Change::Extend { minutes: 15 });
+    approvals.answer(parsed["id"].as_str().unwrap(), more, &phone.sign(&request, more)).unwrap();
+    assert_eq!(limits.job().unwrap().over, None);
 }
