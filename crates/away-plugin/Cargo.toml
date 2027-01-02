@@ -1,0 +1,17 @@
+[package]
+name = "anycomputer-away-plugin"
+description = "Prototype: lets the guard unlock this Mac while an allowed job runs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Apple's authorization host loads the cdylib. The guard uses the constants.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Only for throwaway Macs: answer on versions of macOS that aren't in TESTED.
+untested-macos = []
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"

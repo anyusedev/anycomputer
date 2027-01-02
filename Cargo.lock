@@ -125,6 +125,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "anycomputer-away"
+version = "0.1.0"
+dependencies = [
+ "anycomputer-away-plugin",
+ "anyhow",
+ "clap",
+ "core-foundation 0.10.1",
+ "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-foundation",
+ "plist",
+]
+
+[[package]]
+name = "anycomputer-away-plugin"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "anycomputer-cli"
 version = "0.1.0"
 dependencies = [
