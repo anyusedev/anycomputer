@@ -125,9 +125,9 @@ function renderPermissions() {
 
   help = "";
   if (perms.control === "some_apps")
-    help = `anycomputer may not work if it can control only some apps. ${controlList}, choose Bypass System Protections for it.`;
+    help = `anycomputer may not work if it can control only some apps. ${controlList}, turn on Control Your Entire Mac and All Apps for it.`;
   else if (perms.control === "off" && perms.control_by_hand)
-    help = `${controlList}, add anycomputer with + and choose Bypass System Protections. ${again}`;
+    help = `${controlList}, add anycomputer with + and choose Override System Protections. ${again}`;
   else if (perms.control === "off") help = `${controlList}, turn on anycomputer. ${again}`;
   $("perm-control-help").textContent = help;
 }
