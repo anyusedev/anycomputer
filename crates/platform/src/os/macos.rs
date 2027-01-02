@@ -272,7 +272,9 @@ fn keycode_for_char(c: char) -> Result<(u16, bool), Error> {
     });
     match rx.recv_timeout(Duration::from_secs(2)) {
         Ok(Some(found)) => Ok(found),
-        Ok(None) => Err(Error::Input(format!("no key types {c:?} on the current keyboard layout"))),
+        Ok(None) => Err(Error::InvalidArgument(format!(
+            "no key types {c:?} on the current keyboard layout; type it as text instead"
+        ))),
         Err(_) => Err(Error::Input("the main thread did not answer a keyboard-layout lookup".into())),
     }
 }

@@ -206,7 +206,7 @@ impl LocalComputer {
         let result = self.run(action).await;
         let outcome = match &result {
             Ok(_) => controller::Outcome::Ok,
-            Err(e) => controller::Outcome::Failed(e.to_string()),
+            Err(e) => controller::Outcome::Failed(audit::failure(e)),
         };
         self.controller.record(name, cancelled.detail.take().unwrap_or_default(), outcome);
         result
