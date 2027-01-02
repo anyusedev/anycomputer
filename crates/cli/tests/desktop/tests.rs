@@ -626,8 +626,11 @@ fn click_and_type(agent: &mut Agent) {
 /// screen can be just as yellow, such as an icon or the wallpaper, but only the
 /// notice has many wide rows that start and end at the same place.
 fn yellow_notice(screen: &RgbaImage) -> Option<(u32, u32, u32, u32)> {
-    let yellow =
-        |x, y| [254, 243, 199].iter().zip(screen.get_pixel(x, y).0).all(|(&a, b): (&u8, _)| a.abs_diff(b) < 25);
+    // #fef3c7, which a Mac's screenshot has in the colours of its display.
+    let yellow = |x, y| {
+        let [r, g, b, _] = screen.get_pixel(x, y).0;
+        r > 225 && g > 210 && (25..100).contains(&(i32::from(r) - i32::from(b)))
+    };
     let mut rows = HashMap::<(u32, u32), Vec<u32>>::new();
     for y in 0..screen.height() {
         let mut start = None;
