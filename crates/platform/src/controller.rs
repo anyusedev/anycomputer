@@ -132,7 +132,7 @@ impl Controller {
 
     pub fn resume(&self) {
         // Forget the old pointer position: the human has been using it.
-        *self.expected_pointer.lock().unwrap() = None;
+        self.forget_pointer();
         if self.paused.swap(false, Ordering::SeqCst) {
             tracing::info!("agent control resumed");
             let _ = self.events.send(Event::Resumed { at_ms: now_ms() });
@@ -160,6 +160,11 @@ impl Controller {
     /// Record where an action left the pointer.
     pub(crate) fn pointer_moved(&self, pos: (i32, i32)) {
         *self.expected_pointer.lock().unwrap() = Some(pos);
+    }
+
+    /// Accept wherever the pointer is when the next action starts.
+    pub(crate) fn forget_pointer(&self) {
+        *self.expected_pointer.lock().unwrap() = None;
     }
 
     pub(crate) fn record(&self, action: &'static str, detail: String, outcome: Outcome) {

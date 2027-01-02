@@ -129,6 +129,8 @@ ln -s /Applications "$work/disk/Applications"
 hdiutil create -quiet -volname anycomputer -srcfolder "$work/disk" -format UDZO "$work/bundle/dmg/anycomputer.dmg"
 scripts/package.sh "$work" "$work/cli/anycomputer" "$packages"
 
+scripts/package-mcpb.sh "$work/cli/anycomputer" "$packages/anycomputer-cli-windows-x86_64.exe" "$packages/anycomputer.mcpb"
+
 # What Macs check before they open it, and keep the permissions for. On the
 # copies that people download.
 check() { # <app or executable> <identifier>
@@ -142,11 +144,13 @@ check_app() { # <app>
   spctl --assess --type execute "$1"
   [ "$(plutil -extract CFBundleShortVersionString raw "$1/Contents/Info.plist")" = "$version" ] || fail "$1 is not version $version."
 }
-mkdir "$work/check" "$work/mounted"
+mkdir "$work/check" "$work/check-mcpb" "$work/mounted"
 tar -xzf "$packages/anycomputer-macos.app.tar.gz" -C "$work/check"
 tar -xzf "$packages/anycomputer-cli-macos.tar.gz" -C "$work/check"
 check_app "$work/check/anycomputer.app"
 check "$work/check/anycomputer" dev.anyuse.anycomputer.cli
+unzip -q "$packages/anycomputer.mcpb" -d "$work/check-mcpb"
+check "$work/check-mcpb/server/anycomputer" dev.anyuse.anycomputer.cli
 hdiutil attach -quiet -readonly -nobrowse -mountpoint "$work/mounted" "$packages/anycomputer-macos.dmg"
 trap 'hdiutil detach -quiet "$work/mounted"' EXIT
 check_app "$work/mounted/anycomputer.app"
