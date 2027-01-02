@@ -453,8 +453,38 @@ mod tests {
     #[ignore]
     fn print_windows() {
         let name = |app: &Option<App>| app.as_ref().map_or("?".to_string(), |app| app.id.clone());
-        for window in windows().unwrap() {
-            println!("{:45} {:?} {}", name(&window.app), window.input[0], if window.own { "own" } else { "" });
+        let list = CGWindowListCopyWindowInfo(CGWindowListOption::OptionOnScreenOnly, 0).unwrap();
+        println!("layer, alpha, process, owner, rectangle; front first");
+        for i in 0..list.count() {
+            // SAFETY: as in `windows`.
+            let (window, owner, bounds) = unsafe {
+                let window = &*list.value_at_index(i).cast::<CFDictionary>();
+                let mut bounds = CGRect::default();
+                CGRectMakeWithDictionaryRepresentation(value(window, "kCGWindowBounds"), &mut bounds);
+                (window, value::<CFString>(window, "kCGWindowOwnerName").map(|o| o.to_string()), bounds)
+            };
+            let get = |key| number(window, key).unwrap_or(f64::NAN);
+            let pid = get("kCGWindowOwnerPID") as i32;
+            let (at, size) = (bounds.origin, bounds.size);
+            println!(
+                "{:>11} {:.2} {:6} {:40} {:20} ({}, {}) {}x{}",
+                get("kCGWindowLayer"),
+                get("kCGWindowAlpha"),
+                pid,
+                name(&app(pid)),
+                owner.unwrap_or_default(),
+                at.x,
+                at.y,
+                size.width,
+                size.height
+            );
+        }
+        let windows = windows().unwrap();
+        println!("what a click in the middle of each app's window would hit:");
+        for window in windows.iter().filter(|w| !w.title.is_empty() || w.app.is_some()) {
+            let Rect { left, top, right, bottom } = window.input[0];
+            let hit = crate::windows::at(&windows, ((left + right) / 2, (top + bottom) / 2));
+            println!("  {:40} -> {}", name(&window.app), name(&hit.and_then(|w| w.app.clone())));
         }
         println!(
             "accessibility: {}, focus: {:?}",
