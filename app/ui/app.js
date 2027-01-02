@@ -225,6 +225,7 @@ const ACTIONS = {
   type: ["Typed", "type"],
   key: ["Pressed", "press"],
   hold_key: ["Held", "hold"],
+  open_app: ["Opened", "open"],
   cursor_position: ["Looked where the mouse is", "look where the mouse is"],
 };
 
