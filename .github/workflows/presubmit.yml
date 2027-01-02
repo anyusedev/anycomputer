@@ -22,6 +22,9 @@ concurrency:
 # passed here. On main, this only runs when caches may have to be saved, and only
 # the jobs that build. Pull requests don't save any: GitHub keeps 10 GB, which
 # those of a few would fill.
+#
+# Without a cache, the slowest job takes 20 minutes. GitHub would only stop one that
+# hangs after 6 hours.
 env:
   CARGO_TERM_COLOR: always
   # Makes for smaller caches.
@@ -33,6 +36,7 @@ env:
 jobs:
   protocol:
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
     env:
       BUF: npx -y @bufbuild/buf@1.76.0
       PROTO: crates/protocol/proto
@@ -50,6 +54,7 @@ jobs:
 
   check:
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -67,6 +72,7 @@ jobs:
 
   macos:
     runs-on: macos-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -140,6 +146,7 @@ jobs:
         # GitHub has no `macos-27` label: `xcode-27` is its macOS 27 image.
         os: [macos-15, macos-15-intel, macos-26, xcode-27]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     steps:
       - run: sw_vers
       - uses: actions/checkout@v4
@@ -200,6 +207,7 @@ jobs:
 
   linux:
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y $LINUX_DEPS
@@ -241,6 +249,7 @@ jobs:
 
   windows:
     runs-on: windows-latest
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
@@ -295,6 +304,7 @@ jobs:
   mcpb:
     needs: [macos, windows]
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -317,6 +327,7 @@ jobs:
     needs: mcpb
     if: github.event_name != 'push' && github.event_name != 'schedule'
     runs-on: windows-latest
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
@@ -340,6 +351,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
@@ -370,6 +382,7 @@ jobs:
     if: always() && github.event_name != 'push' && github.event_name != 'schedule'
     needs: [protocol, check, macos, macos-versions, linux, windows, mcpb, mcpb-test, update]
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - env:

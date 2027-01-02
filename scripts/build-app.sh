@@ -22,9 +22,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-build() { # [<target>]
+build() { # [--target <target>]...
   # The odd form is for the bash 3 of macOS, where an empty array counts as unset.
-  cargo build --release -p anycomputer-cli ${1:+--target "$1"} ${cargo_args[@]+"${cargo_args[@]}"}
+  cargo build --release -p anycomputer-cli "$@" ${cargo_args[@]+"${cargo_args[@]}"}
 }
 # Tauri looks for a file with the name of the target in it. It isn't in
 # tauri.conf.json, as not even `cargo check` would work without the file then.
@@ -34,14 +34,14 @@ mkdir -p "$out"
 case $target in
   universal-apple-darwin)
     # It builds the app for each of the two, and then joins them.
+    build --target aarch64-apple-darwin --target x86_64-apple-darwin
     for arch in aarch64 x86_64; do
-      build $arch-apple-darwin
       cp target/$arch-apple-darwin/release/anycomputer "$out/anycomputer-$arch-apple-darwin"
     done
     lipo -create -output "$out/anycomputer" "$out"/anycomputer-*
     cp "$out/anycomputer" "$out/anycomputer-$target" ;;
   *)
-    build "$target"
+    build ${target:+--target "$target"}
     exe=
     [ ! -f "target/${target:+$target/}release/anycomputer.exe" ] || exe=.exe
     cp "target/${target:+$target/}release/anycomputer$exe" "$out/anycomputer$exe"
