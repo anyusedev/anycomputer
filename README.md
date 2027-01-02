@@ -432,7 +432,8 @@ restarts; the one to control the Mac takes effect immediately.
    on `main`. Once it has built everything, approve the `sign` job. That signs
    and notarizes the Mac app and the CLI in it, puts the CLI into the extension
    for Claude Desktop, signs the other packages with the update keys, checks
-   them, and drafts a release.
+   them, and drafts a release. Don't merge changes to `.github/workflows` before
+   that is done: GitHub then refuses the draft, and the release needs a new run.
 3. Try the draft's files, then publish it. Installed copies update to it from
    then on.
 
