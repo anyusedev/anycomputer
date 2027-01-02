@@ -18,6 +18,8 @@
 mod front_app;
 mod indicator;
 #[cfg(target_os = "macos")]
+mod login;
+#[cfg(target_os = "macos")]
 mod own_window;
 mod permissions;
 mod settings;
@@ -33,16 +35,18 @@ use std::time::Duration;
 use anycomputer_mcp::ComputerUseServer;
 use anycomputer_mcp::http::{self, APP_PORT, APP_TOKEN_FILE};
 use anycomputer_platform::{
-    ActionGuard, Controller, DisplaySelector, Event, LocalComputer, PauseReason, ScreenshotBounds,
+    ActionGuard, Controller, DisplaySelector, Event, LocalComputer, PauseReason, ScreenOn, ScreenshotBounds,
 };
 use serde::Serialize;
+use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::TrayIconBuilder;
+use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::utils::config::BundleType;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent, Wry};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tokio_util::sync::CancellationToken;
 
+use indicator::Indicator;
 use settings::SettingsFile;
 use updates::Updates;
 
@@ -56,6 +60,9 @@ const RECENT_EVENTS: usize = 200;
 /// How long agents must have done nothing before a change that only the person
 /// may make counts as theirs.
 const NOT_AN_AGENT: Duration = Duration::from_secs(1);
+/// Let the screen turn off again after agents have done nothing for this long.
+/// They may think, or work on something else, for minutes between two actions.
+const AWAKE_FOR: Duration = Duration::from_secs(5 * 60);
 /// Start without showing the window or taking the focus.
 const BACKGROUND: &str = "--background";
 
@@ -84,12 +91,34 @@ impl AppState {
     }
 }
 
+/// Keeps the screen on while an agent works, so that the computer doesn't lock
+/// in the middle of a job.
+#[derive(Default)]
+struct Awake {
+    working: bool,
+    screen: Option<ScreenOn>,
+}
+
+impl Awake {
+    fn set(&mut self, working: bool) {
+        // Only when it changes, so that a failure isn't repeated every second.
+        if working != self.working {
+            self.working = working;
+            self.screen = if working { anycomputer_platform::keep_screen_on() } else { None };
+        }
+    }
+}
+
 /// The task that runs the MCP server.
 struct MainServer(Mutex<Option<tauri::async_runtime::JoinHandle<()>>>);
 
-struct TrayItems {
+struct Tray {
+    icon: TrayIcon,
     status: MenuItem<Wry>,
     toggle: MenuItem<Wry>,
+    /// Whether `toggle` resumes. Control may have been paused or resumed since
+    /// the person read it, and it must do what it said.
+    resumes: AtomicBool,
 }
 
 #[derive(Serialize)]
@@ -97,6 +126,9 @@ struct Snapshot {
     paused: bool,
     paused_by_mouse: bool,
     pause_on_mouse_move: bool,
+    /// Where the app can offer that.
+    #[cfg(target_os = "macos")]
+    open_at_login: login::OpenAtLogin,
     url: String,
     token: String,
     /// The binary that MCP clients can start, if this app comes with it.
@@ -106,17 +138,26 @@ struct Snapshot {
     hotkey_error: Option<String>,
     platform: &'static str,
     permissions: Option<permissions::Status>,
+    /// Whether an agent is using the computer, as the frame around the screen shows.
+    in_control: bool,
     recent: Vec<Event>,
     version: String,
     update: updates::Status,
 }
 
 #[tauri::command]
-fn get_state(app: AppHandle, state: State<'_, AppState>, permissions: State<'_, permissions::Watch>) -> Snapshot {
+fn get_state(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    permissions: State<'_, permissions::Watch>,
+    indicator: State<'_, Arc<Indicator>>,
+) -> Snapshot {
     Snapshot {
         paused: state.controller.is_paused(),
         paused_by_mouse: state.controller.pause_reason() == Some(PauseReason::Takeover),
         pause_on_mouse_move: state.settings.get().pause_on_mouse_move,
+        #[cfg(target_os = "macos")]
+        open_at_login: login::status(),
         url: format!("http://127.0.0.1:{APP_PORT}/mcp"),
         token: state.token.clone(),
         command: bridge_command(),
@@ -125,6 +166,7 @@ fn get_state(app: AppHandle, state: State<'_, AppState>, permissions: State<'_, 
         hotkey_error: state.hotkey_error.clone(),
         platform: std::env::consts::OS,
         permissions: permissions.status(),
+        in_control: indicator.in_control(),
         recent: state.recent.lock().unwrap().iter().cloned().collect(),
         version: app.package_info().version.to_string(),
         update: state.updates.status(),
@@ -168,6 +210,38 @@ fn set_pause_on_mouse_move(on: bool, state: State<'_, AppState>) -> Result<(), S
         tracing::error!("can't save the setting: {e}");
     }
     Ok(())
+}
+
+/// Only in the window, where agents can't click.
+#[tauri::command]
+fn set_open_at_login(on: bool) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    return login::set(on);
+    #[cfg(not(target_os = "macos"))]
+    Err(format!("anycomputer can't change that on this system ({on})"))
+}
+
+/// The same as the item in the tray menu.
+#[tauri::command]
+fn update_now(state: State<'_, AppState>) {
+    state.updates.click();
+}
+
+/// Download the extension for Claude Desktop, in the person's browser.
+#[tauri::command]
+async fn download_extension() -> Result<(), String> {
+    const URL: &str = "https://github.com/anyusedev/anycomputer/releases/latest/download/anycomputer.mcpb";
+    let (program, args): (_, &[&str]) = if cfg!(target_os = "macos") {
+        ("/usr/bin/open", &[URL])
+    } else if cfg!(windows) {
+        ("rundll32.exe", &["url.dll,FileProtocolHandler", URL])
+    } else {
+        ("xdg-open", &[URL])
+    };
+    match tokio::process::Command::new(program).args(args).status().await {
+        Ok(status) if status.success() => Ok(()),
+        _ => Err(format!("Couldn't open your browser. Download it from {URL}")),
+    }
 }
 
 /// For a permission that only counts after a restart.
@@ -267,10 +341,34 @@ fn load_or_create_token(path: &Path) -> anyhow::Result<String> {
     Ok(token)
 }
 
-fn update_tray(app: &AppHandle, paused: bool) {
-    if let Some(items) = app.try_state::<TrayItems>() {
-        let _ = items.status.set_text(if paused { "Agent control: PAUSED" } else { "Agent control: active" });
-        let _ = items.toggle.set_text(if paused { "Resume agent control" } else { "Pause agent control" });
+/// The icon in the menu bar of a Mac: one colour, which macOS picks to fit the
+/// menu bar. Elsewhere, the tray has the app's own icon.
+const MENU_BAR_READY: Image<'_> = tauri::include_image!("icons/menu-bar-ready.png");
+const MENU_BAR_IN_CONTROL: Image<'_> = tauri::include_image!("icons/menu-bar-in-control.png");
+const MENU_BAR_PAUSED: Image<'_> = tauri::include_image!("icons/menu-bar-paused.png");
+const MENU_BAR_PROBLEM: Image<'_> = tauri::include_image!("icons/menu-bar-problem.png");
+
+/// Show in the tray what agents can do right now.
+fn update_tray(app: &AppHandle) {
+    // Missing while the app is still starting; then `build_tray` calls this.
+    let Some(tray) = app.try_state::<Tray>() else { return };
+    let paused = app.state::<AppState>().controller.is_paused();
+    let in_control = app.state::<Arc<Indicator>>().in_control();
+    let permitted = app.state::<permissions::Watch>().status().is_none_or(|p| p.all_granted());
+    let (text, icon) = match () {
+        _ if paused => ("Agents are paused", MENU_BAR_PAUSED),
+        _ if !permitted => ("Permissions are missing", MENU_BAR_PROBLEM),
+        _ if in_control => ("An agent is in control", MENU_BAR_IN_CONTROL),
+        _ => ("Ready for agents", MENU_BAR_READY),
+    };
+    let _ = tray.status.set_text(text);
+    let _ = tray.toggle.set_text(if paused { "Resume agents" } else { "Pause agents" });
+    // The hotkey only pauses, so it must not look like a way to resume.
+    let _ = tray.toggle.set_accelerator((!paused).then_some(PAUSE_HOTKEY));
+    tray.resumes.store(paused, Ordering::SeqCst);
+    let _ = tray.icon.set_tooltip(Some(format!("anycomputer: {text}")));
+    if cfg!(target_os = "macos") {
+        let _ = tray.icon.set_icon_with_as_template(Some(icon), true);
     }
 }
 
@@ -305,9 +403,9 @@ fn show_pause_by_mouse(app: &AppHandle, state: &AppState, event: &Event) {
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    let status = MenuItem::with_id(app, "status", "Agent control: active", false, None::<&str>)?;
-    let toggle = MenuItem::with_id(app, "toggle", "Pause agent control", true, Some(PAUSE_HOTKEY))?;
-    let show = MenuItem::with_id(app, "show", "Open window", true, None::<&str>)?;
+    let status = MenuItem::with_id(app, "status", "Ready for agents", false, None::<&str>)?;
+    let toggle = MenuItem::with_id(app, "toggle", "Pause agents", true, Some(PAUSE_HOTKEY))?;
+    let show = MenuItem::with_id(app, "show", "Open anycomputer", true, None::<&str>)?;
     let state = app.state::<AppState>();
     let updates_on = state.updates.status() != updates::Status::Off;
     let update = MenuItem::with_id(app, "update", "", false, None::<&str>)?;
@@ -319,22 +417,19 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         updates_on && state.settings.get().auto_update,
         None::<&str>,
     )?;
-    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit anycomputer", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(app, &[&status, &toggle, &sep, &show, &update, &auto_update, &sep2, &quit])?;
     state.updates.attach_menu_item(update);
-    app.manage(TrayItems { status, toggle });
-    update_tray(app, state.controller.is_paused());
 
-    TrayIconBuilder::with_id("main")
+    let icon = TrayIconBuilder::with_id("main")
         .icon(app.default_window_icon().cloned().expect("bundle has an icon"))
-        .tooltip("anycomputer")
         .menu(&menu)
         .on_menu_event(move |app, event| match event.id().as_ref() {
             "toggle" => {
                 let state = app.state::<AppState>();
-                if state.controller.is_paused() {
+                if app.state::<Tray>().resumes.load(Ordering::SeqCst) {
                     state.controller.resume();
                 } else {
                     state.controller.pause(PauseReason::User);
@@ -360,6 +455,8 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             _ => {}
         })
         .build(app)?;
+    app.manage(Tray { icon, status, toggle, resumes: AtomicBool::new(false) });
+    update_tray(app);
     Ok(())
 }
 
@@ -435,6 +532,9 @@ fn main() {
             get_state,
             set_paused,
             set_pause_on_mouse_move,
+            set_open_at_login,
+            update_now,
+            download_extension,
             restart,
             permissions::open_permission_settings
         ])
@@ -450,9 +550,15 @@ fn main() {
             // If another app holds the hotkey, start anyway and say so.
             let hotkey_error = handle
                 .global_shortcut()
-                .on_shortcut(PAUSE_HOTKEY, move |_app, _shortcut, event| {
+                .on_shortcut(PAUSE_HOTKEY, move |app, _shortcut, event| {
                     // The hotkey only ever pauses; resuming is a deliberate click.
                     if event.state == ShortcutState::Pressed {
+                        // Maybe someone tries to resume with it.
+                        if hotkey_controller.is_paused()
+                            && let Some(indicator) = app.try_state::<Arc<Indicator>>()
+                        {
+                            indicator.say_paused();
+                        }
                         hotkey_controller.pause(PauseReason::User);
                     }
                 })
@@ -475,13 +581,17 @@ fn main() {
             };
 
             // Forward audit events to the window, the tray and the on-screen indicator.
-            let indicator = Arc::new(indicator::Indicator::new(&handle, controller.clone())?);
+            let indicator = Arc::new(Indicator::new(&handle, controller.clone(), state.hotkey_error.is_none())?);
+            app.manage(indicator.clone());
             let ticker = indicator.clone();
+            let working = controller.clone();
             tauri::async_runtime::spawn(async move {
+                let mut awake = Awake::default();
                 let mut every = tokio::time::interval(Duration::from_secs(1));
                 loop {
                     every.tick().await;
                     ticker.tick();
+                    awake.set(working.is_working(AWAKE_FOR));
                 }
             });
             let mut events = controller.subscribe();
@@ -500,7 +610,7 @@ fn main() {
                         Event::Paused { .. } | Event::Resumed { .. } => {
                             // Missing while the app is still starting; then `Exit` saves it.
                             if let Some(state) = events_handle.try_state::<AppState>() {
-                                update_tray(&events_handle, state.controller.is_paused());
+                                update_tray(&events_handle);
                                 state.save_paused();
                                 show_pause_by_mouse(&events_handle, &state, &event);
                             }
@@ -533,7 +643,7 @@ fn main() {
                 let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, APP_PORT));
                 if let Err(e) = http::serve(addr, server, token, cancel).await {
                     tracing::error!("MCP server stopped: {e:#}");
-                    *error_slot.lock().unwrap() = Some(format!("MCP server stopped: {e:#}"));
+                    *error_slot.lock().unwrap() = Some(format!("{e:#}"));
                     let _ = err_handle.emit("server-error", ());
                 }
             });
@@ -547,6 +657,8 @@ fn main() {
             // The window says which permissions are missing.
             let permitted = anycomputer_platform::permissions().is_none_or(|p| p.all_granted());
             // The arguments stay the same when an update restarts the app.
+            #[cfg(target_os = "macos")]
+            let background = background || login::opened_at_login();
             let hidden = settings.get().start_hidden.unwrap_or(background && permitted);
             let _ = settings.update(|s| s.start_hidden = None);
             if !hidden {

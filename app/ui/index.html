@@ -7,74 +7,125 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <header>
-    <div>
-      <h1>anycomputer</h1>
-      <p class="sub">Lets AI agents see this screen and use the mouse and keyboard.</p>
+  <!-- The screen of the app's icon, which shows what agents can do right now. -->
+  <header id="status">
+    <svg viewBox="0 0 94 89" aria-hidden="true">
+      <path class="stand" d="M47 66V83M28 83.5H66" />
+      <rect class="screen" x="3" y="3" width="88" height="66" rx="13" />
+      <path class="mark ready" d="M30 18.5L47 53L64 18.5M36 30H58" />
+      <path class="mark paused" d="M37 23V49M57 23V49" />
+      <path class="mark problem" d="M47 19V38M47 52V52.1" />
+    </svg>
+    <div role="status">
+      <h1 id="status-title">anycomputer</h1>
+      <p id="status-text"></p>
     </div>
-    <div class="control">
-      <span id="status" class="pill">…</span>
-      <button id="toggle" type="button">…</button>
-    </div>
+    <button id="toggle" type="button">Pause</button>
   </header>
 
-  <div id="error" class="banner error" hidden></div>
-
-  <div id="paused-by-mouse" class="banner notice" hidden>
-    <p>You moved the mouse, so agents are paused.</p>
-    <button id="resume" type="button">Resume</button>
-    <button id="resume-and-ignore-mouse" type="button">Resume, and don't pause when I move the mouse</button>
-  </div>
-
-  <section id="permissions" class="card" hidden>
-    <h2>macOS permissions</h2>
-    <ul>
-      <li class="perm">
-        <span id="perm-screen" class="perm-state"></span>
-        <div><strong>Screen &amp; System Audio Recording</strong><br /><span class="hint">To take screenshots</span><p id="perm-screen-help"></p></div>
-        <button id="open-screen" type="button">Open settings</button>
-        <button id="restart" type="button">Restart anycomputer</button>
-      </li>
-      <li class="perm">
-        <span id="perm-control" class="perm-state"></span>
-        <div><strong id="perm-control-name"></strong><br /><span class="hint">To use the mouse and keyboard</span><p id="perm-control-help"></p></div>
-        <button id="open-control" type="button">Open settings</button>
-      </li>
-    </ul>
-    <p id="perm-error" class="hint problem" hidden></p>
-  </section>
-
-  <section class="card">
-    <h2>Connect an agent</h2>
-    <dl class="kv">
-      <dt>URL</dt><dd><code id="url"></code></dd>
-      <dt>Token</dt>
-      <dd>
-        <code id="token">••••••••••••••••</code>
-        <button id="reveal" type="button" class="link">Show</button>
-        <button id="copy-token" type="button" class="link">Copy</button>
-      </dd>
-    </dl>
-    <div class="tabs" role="tablist">
-      <button type="button" role="tab" data-tab="claude" class="active">Claude Code</button>
-      <button type="button" role="tab" data-tab="codex">Codex</button>
-      <button type="button" role="tab" data-tab="json">Other (JSON)</button>
-      <button type="button" role="tab" data-tab="http" id="tab-http" hidden>HTTP</button>
+  <main>
+    <div id="error" class="banner error" hidden>
+      <p id="error-text"></p>
+      <button id="error-restart" type="button">Restart anycomputer</button>
     </div>
-    <pre id="snippet"></pre>
-    <button id="copy-snippet" type="button">Copy</button>
-    <p class="hint">Press <kbd id="hotkey"></kbd> anywhere to pause agent control.</p>
-    <label class="hint"><input id="pause-on-move" type="checkbox" /> Pause when I move the mouse. Turn this off if you move it to approve what an agent does, as in Claude Desktop.</label>
-    <p id="pause-on-move-error" class="hint problem" hidden></p>
-  </section>
 
-  <section class="card">
-    <h2>Activity</h2>
-    <ol id="log" reversed></ol>
-    <p id="log-empty" class="hint">No actions yet.</p>
-  </section>
+    <div id="misplaced" class="banner error" hidden>
+      <p>Move anycomputer to your Applications folder before you go on. Quit it, drag it there, and open it from there.</p>
+    </div>
 
-  <footer class="hint"><span id="version"></span> <span id="update"></span></footer>
+    <div id="paused-by-mouse" class="banner notice" hidden>
+      <p>You moved the mouse, so agents are paused.</p>
+      <button id="resume" type="button">Resume</button>
+      <button id="resume-and-ignore-mouse" type="button">Resume, and don't pause when I move the mouse</button>
+    </div>
+
+    <section id="permissions" hidden>
+      <h2>Permissions</h2>
+      <ul class="rows">
+        <li class="perm">
+          <span id="perm-screen" class="perm-state"></span>
+          <div><strong>Screen &amp; System Audio Recording</strong><p class="hint">To take screenshots</p><p id="perm-screen-help"></p></div>
+          <button id="open-screen" type="button">Open settings</button>
+          <button id="restart" type="button">Restart anycomputer</button>
+        </li>
+        <li class="perm">
+          <span id="perm-control" class="perm-state"></span>
+          <div><strong id="perm-control-name"></strong><p class="hint">To use the mouse and keyboard</p><p id="perm-control-help"></p></div>
+          <button id="open-control" type="button">Open settings</button>
+        </li>
+      </ul>
+      <p id="perm-error" class="problem" hidden></p>
+    </section>
+
+    <section>
+      <h2>Connect an AI tool</h2>
+      <div class="tabs" role="tablist">
+        <button type="button" role="tab" data-tab="claude">Claude Code</button>
+        <button type="button" role="tab" data-tab="desktop">Claude Desktop</button>
+        <button type="button" role="tab" data-tab="codex">Codex</button>
+        <button type="button" role="tab" data-tab="other">Other</button>
+      </div>
+      <div class="box">
+        <div id="desktop" hidden>
+          <ol class="steps">
+            <li>Download the extension.</li>
+            <li>In Claude Desktop, open Settings, then Extensions.</li>
+            <li>Drag <code>anycomputer.mcpb</code> from your Downloads folder into that window.</li>
+          </ol>
+          <button id="download-extension" type="button" class="primary">Download the extension</button>
+          <p id="download-error" class="problem" hidden></p>
+        </div>
+        <div id="with-snippet">
+          <p id="how"></p>
+          <div class="snippet">
+            <pre id="snippet" tabindex="0"></pre>
+            <div class="snippet-actions">
+              <button id="copy-snippet" type="button" class="primary">Copy</button>
+              <button id="reveal" type="button" class="link">Show token</button>
+            </div>
+          </div>
+          <details id="stdio" hidden>
+            <summary>For tools that can't use HTTP</summary>
+            <p>These start a command instead:</p>
+            <div class="snippet">
+              <pre id="stdio-snippet" tabindex="0"></pre>
+              <div class="snippet-actions"><button id="copy-stdio" type="button">Copy</button></div>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Settings</h2>
+      <ul class="rows">
+        <li class="setting">
+          <span>Pause agents from any app</span>
+          <kbd id="hotkey"></kbd>
+        </li>
+        <li class="setting">
+          <label for="pause-on-move">Pause when I move the mouse<span class="hint">Turn this off if you use the mouse to approve what an agent does, as in Claude Desktop.</span></label>
+          <input id="pause-on-move" type="checkbox" />
+        </li>
+        <li id="login-setting" class="setting" hidden>
+          <label for="open-at-login">Open at login<span class="hint">AI tools can only connect over HTTP while anycomputer is open.</span></label>
+          <input id="open-at-login" type="checkbox" />
+        </li>
+      </ul>
+      <p id="settings-error" class="problem" hidden></p>
+    </section>
+
+    <section>
+      <h2>Activity</h2>
+      <ol id="log"></ol>
+      <p id="log-empty" class="hint">What agents do on this computer shows up here.</p>
+    </section>
+  </main>
+
+  <footer>
+    <p><span id="version"></span> <span id="update"></span> <button id="update-now" type="button" class="link" hidden></button></p>
+    <p id="still-running"></p>
+  </footer>
 
   <script src="app.js"></script>
 </body>

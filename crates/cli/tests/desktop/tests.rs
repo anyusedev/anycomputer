@@ -301,6 +301,18 @@ fn pointer_moves_and_reads_back(probe: &Probe) {
     let moved = |events: &[Event]| events.iter().any(|e| matches!(e, Event::Move { dragging: false, .. }));
     expect(probe, moved, true);
     expect(probe, buttons, vec![]);
+
+    // Some things go by the direction, such as a hidden Dock.
+    let told: Vec<_> = directions_of(&probe.events(), false).collect();
+    assert!(told.ends_with(&[(1, 1), (-1, -1)]) || !cfg!(target_os = "macos"), "{told:?}");
+}
+
+/// Which way the system said that the pointer moved, if it did.
+fn directions_of(events: &[Event], drag: bool) -> impl Iterator<Item = (i32, i32)> {
+    events.iter().filter_map(move |event| match event {
+        Event::Move { by: Some((x, y)), dragging, .. } if *dragging == drag => Some((x.signum(), y.signum())),
+        _ => None,
+    })
 }
 
 fn drags(probe: &Probe) {
@@ -313,6 +325,8 @@ fn drags(probe: &Probe) {
     agent.assert_near(press_positions(&events)[0], from);
     agent.assert_near(release_positions(&events)[0], to);
     assert!(drag_moves(&events) >= 3, "many apps ignore a drag that jumps");
+    let told: Vec<_> = directions_of(&events, true).collect();
+    assert!(told.iter().all(|way| *way == (1, 1)), "the drag went right and down, but these say {told:?}");
 }
 
 /// How many times the pointer moved with the left button down.
@@ -381,6 +395,10 @@ fn types_text(probe: &Probe) {
     // Every kind of line break is one.
     probe.focus();
     agent.call("computer_type", json!({"text": "one\r\ntwo\rthree"}));
+    // Actions wait while a person types, which this was not.
+    let started = Instant::now();
+    agent.call("computer_key", json!({"text": "shift"}));
+    assert!(started.elapsed() < Duration::from_millis(1500), "it took its own keys for a person's");
     expect_text(probe, "one\ntwo\nthree");
 }
 
@@ -698,7 +716,8 @@ fn resume_and_ignore_the_mouse(shot: (i32, i32)) {
         assert!(Command::new("screencapture").arg("-x").arg(&file).status().unwrap().success());
         image::open(file).unwrap().into_rgba8()
     };
-    let (x, y) = wait_for(ARRIVAL, || {
+    // A debug build takes up to 2 seconds for each look at the screen.
+    let (x, y) = wait_for(Duration::from_secs(30), || {
         let screen = screen();
         let (left, right, top, bottom) = yellow_notice(&screen)?;
         // Where the button is in the notice, as a part of the whole screen.
@@ -751,6 +770,21 @@ impl Drop for AppData {
     }
 }
 
+/// Check whether the app keeps the screen on, which it only does on macOS.
+#[track_caller]
+fn expect_screen_kept_on(expected: bool) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let kept_on = || {
+        let out = Command::new("pmset").args(["-g", "assertions"]).output().unwrap();
+        let out = String::from_utf8_lossy(&out.stdout).into_owned();
+        out.lines().any(|line| line.contains("(anycomputer-app)") && line.contains("PreventUserIdleDisplaySleep"))
+    };
+    let found = wait_for(ARRIVAL, || (kept_on() == expected).then_some(()));
+    assert!(found.is_some(), "the app keeps the screen on: {}, expected: {expected}", !expected);
+}
+
 fn app_drives_the_desktop(probe: &Probe) {
     let Some(app) = std::env::var_os("ANYCOMPUTER_APP") else {
         println!("skipped: set ANYCOMPUTER_APP to the app's executable to test it");
@@ -761,16 +795,28 @@ fn app_drives_the_desktop(probe: &Probe) {
 
     let data = AppData::new();
     std::fs::create_dir_all(data.settings.parent().unwrap()).unwrap();
+    let auth_headers = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_anycomputer"));
+        command.arg("auth-headers").env("XDG_DATA_HOME", &data.folder).output().unwrap()
+    };
+    let output = auth_headers();
+    assert!(!output.status.success() && output.stdout.is_empty(), "{output:?}");
+    assert!(!app_answers(), "asking for the headers started the app");
     let start = |settings: &str| {
         std::fs::write(&data.settings, settings).unwrap();
         let server = Command::new(&app).env("XDG_DATA_HOME", &data.folder).stdin(Stdio::null()).spawn().unwrap();
         wait_for(Duration::from_secs(30), || app_answers().then_some(())).expect("the app to start its server");
-        let token = std::fs::read_to_string(data.folder.join("dev.anyuse.anycomputer/token")).unwrap();
-        Agent::new(probe, Client::http(APP_PORT, token.trim(), server))
+        // What tools that connect over HTTP run to get the token.
+        let output = auth_headers();
+        assert!(output.status.success(), "{output:?}");
+        let headers: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let token = headers["Authorization"].as_str().unwrap().strip_prefix("Bearer ").unwrap();
+        Agent::new(probe, Client::http(APP_PORT, token, server))
     };
     // Moving the mouse doesn't pause it, as someone may have set in the window.
     let mut agent = start(r#"{"pause_on_mouse_move": false}"#);
     click_and_type(&mut agent);
+    expect_screen_kept_on(true);
     let moved_to = (probe.origin.0 + 150, probe.origin.1 + 90);
     probe.move_pointer(moved_to);
     wait_for(ARRIVAL, || (probe.pointer() == moved_to).then_some(())).expect("the pointer to move");
@@ -819,6 +865,7 @@ fn app_drives_the_desktop(probe: &Probe) {
     let reason = paused.expect("the hotkey to pause control");
     assert!(reason.contains("paused"), "{reason}");
     agent.client.call_err("computer_screenshot", json!({}));
+    expect_screen_kept_on(false);
 
     // It cleans up when it is asked to stop.
     agent.client.stop(Stop::Terminate);
@@ -844,7 +891,13 @@ fn app_drives_the_desktop(probe: &Probe) {
     agent.call("computer_type", json!({"text": "back"}));
     wait_for(ARRIVAL, || probe.text().ends_with("back").then_some(()))
         .expect("the text to arrive in the window before");
+    // The screen may turn off again even if the app crashes.
+    expect_screen_kept_on(true);
+    if cfg!(target_os = "macos") {
+        assert!(Command::new("pkill").args(["-KILL", "-x", "anycomputer-app"]).status().unwrap().success());
+    }
     agent.client.stop(Stop::Terminate);
+    expect_screen_kept_on(false);
 
     assert!(saved.contains(r#""paused": true"#), "the app forgot that control was paused: {saved}");
     #[cfg(target_os = "linux")]

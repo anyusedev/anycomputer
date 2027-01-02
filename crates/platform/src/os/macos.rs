@@ -12,10 +12,16 @@ use core_foundation::base::TCFType;
 use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::string::{CFString, CFStringRef};
-use enigo::{Axis, Button, Enigo, Key, NewConError, Settings};
+use enigo::{Axis, Button, Enigo, Key, Mouse, NewConError, Settings};
 use image::RgbaImage;
+use objc2_core_foundation::CGPoint;
+use objc2_core_graphics::{
+    CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGEventType,
+    CGMouseButton,
+};
 
 use super::{Control, OpenWindow, Os, Permission, Permissions};
+use crate::input::input_err;
 
 mod apps;
 mod background;
@@ -60,6 +66,10 @@ impl Os for MacOs {
         let url = format!("x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?{anchor}");
         let status = std::process::Command::new("/usr/bin/open").arg(url).status()?;
         if status.success() { Ok(()) } else { Err(std::io::Error::other(status.to_string())) }
+    }
+
+    fn keep_screen_on() -> Option<Box<dyn Send + Sync>> {
+        Some(Box::new(DisplayAssertion::new()?))
     }
 
     /// Without Screen Recording, macOS still "captures", but only the
@@ -134,6 +144,14 @@ impl Os for MacOs {
         window_list::front_window().map(Into::into)
     }
 
+    fn since_typing() -> Option<Duration> {
+        const HID_SYSTEM_STATE: i32 = 1;
+        const KEY_DOWN: u32 = 10;
+        // SAFETY: a plain call. It is negative or huge if no key was pressed yet.
+        let seconds = unsafe { CGEventSourceSecondsSinceLastEventType(HID_SYSTEM_STATE, KEY_DOWN) };
+        Duration::try_from_secs_f64(seconds).ok()
+    }
+
     fn check_input() -> Result<(), Error> {
         if accessibility_granted() { Ok(()) } else { Err(Self::input_start_error(NewConError::NoPermission)) }
     }
@@ -144,6 +162,32 @@ impl Os for MacOs {
             return Error::Input(missing_permission(pane, pane, "retry"));
         }
         Error::Input(format!("cannot open input connection: {e}"))
+    }
+
+    /// enigo says in the event that the pointer moved the other way. The Dock
+    /// opens only if it moves towards the edge, and games and 3D programs go by
+    /// that direction too.
+    fn move_pointer(enigo: &mut Enigo, x: i32, y: i32) -> Result<(), Error> {
+        let (from_x, from_y) = enigo.location().map_err(input_err)?;
+        let held = |button| CGEventSource::button_state(CGEventSourceStateID::HIDSystemState, button);
+        let (kind, button) = if held(CGMouseButton::Left) {
+            (CGEventType::LeftMouseDragged, CGMouseButton::Left)
+        } else if held(CGMouseButton::Right) {
+            (CGEventType::RightMouseDragged, CGMouseButton::Right)
+        } else {
+            (CGEventType::MouseMoved, CGMouseButton::Left) // The button is ignored here.
+        };
+        let event = CGEvent::new_mouse_event(None, kind, CGPoint::new(x.into(), y.into()), button)
+            .ok_or_else(|| Error::Input("failed to create an event to move the pointer".into()))?;
+        for (field, distance) in
+            [(CGEventField::MouseEventDeltaX, x - from_x), (CGEventField::MouseEventDeltaY, y - from_y)]
+        {
+            CGEvent::set_integer_value_field(Some(&event), field, distance.into());
+        }
+        // Or macOS may merge several moves into one, which breaks drags.
+        CGEvent::set_flags(Some(&event), CGEventFlags::MaskNonCoalesced);
+        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+        Ok(())
     }
 
     /// On macOS, each press says whether it is a click, a double-click and so
@@ -176,6 +220,7 @@ unsafe extern "C" {
 unsafe extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGRequestScreenCaptureAccess() -> bool;
+    fn CGEventSourceSecondsSinceLastEventType(state: i32, event_type: u32) -> f64;
 }
 
 unsafe extern "C" {
@@ -296,6 +341,49 @@ fn missing_permission(permission: &str, settings_pane: &str, then: &str) -> Stri
     )
 }
 
+// ---- keeping the screen on -------------------------------------------------
+
+#[link(name = "IOKit", kind = "framework")]
+unsafe extern "C" {
+    fn IOPMAssertionCreateWithName(kind: *const c_void, level: u32, name: *const c_void, id: *mut u32) -> i32;
+    fn IOPMAssertionRelease(id: u32) -> i32;
+}
+
+/// `kIOPMAssertionLevelOn`
+const ASSERTION_ON: u32 = 255;
+
+/// What `caffeinate -d` does. `pmset -g assertions` lists it.
+struct DisplayAssertion(u32);
+
+impl DisplayAssertion {
+    fn new() -> Option<Self> {
+        let kind = cf_string(c"PreventUserIdleDisplaySleep")?;
+        let name = cf_string(c"An agent is using this Mac")?;
+        let mut id = 0;
+        // SAFETY: both strings live until the call returns, and `id` is ours.
+        let status = unsafe { IOPMAssertionCreateWithName(kind.0, ASSERTION_ON, name.0, &mut id) };
+        if status != 0 {
+            tracing::warn!("can't keep the screen on: IOKit error {status:#x}");
+            return None;
+        }
+        Some(Self(id))
+    }
+}
+
+impl Drop for DisplayAssertion {
+    fn drop(&mut self) {
+        // SAFETY: the ID is from `new`, and released only here.
+        unsafe { IOPMAssertionRelease(self.0) };
+    }
+}
+
+fn cf_string(s: &CStr) -> Option<Owned> {
+    const UTF8: u32 = 0x0800_0100;
+    // SAFETY: `s` is NUL-terminated UTF-8, and a null allocator is the default one.
+    let string = unsafe { CFStringCreateWithCString(std::ptr::null(), s.as_ptr(), UTF8) };
+    (!string.is_null()).then(|| Owned(string))
+}
+
 // ---- keyboard layout -------------------------------------------------------
 //
 // enigo resolves `Key::Unicode` to a keycode with Text Input Source calls,
@@ -339,6 +427,7 @@ unsafe extern "C" {
 unsafe extern "C" {
     fn CFDataGetBytePtr(data: *const c_void) -> *const u8;
     fn CFRelease(cf: *const c_void);
+    fn CFStringCreateWithCString(allocator: *const c_void, string: *const c_char, encoding: u32) -> *mut c_void;
 }
 
 const K_UC_KEY_ACTION_DISPLAY: u16 = 3;
@@ -351,7 +440,7 @@ struct Owned(*mut c_void);
 
 impl Drop for Owned {
     fn drop(&mut self) {
-        // SAFETY: we own one reference, from a TIS "Copy" function.
+        // SAFETY: we own one reference, from a "Copy" or "Create" function.
         unsafe { CFRelease(self.0) }
     }
 }
@@ -438,6 +527,21 @@ mod tests {
     #[test]
     fn knows_partial_control_since_27_3() {
         assert_eq!(controls_all_apps().is_some(), os_version() >= (27, 3));
+    }
+
+    #[test]
+    fn keeps_the_screen_on_until_dropped() {
+        let listed = || {
+            let out = std::process::Command::new("pmset").args(["-g", "assertions"]).output().unwrap();
+            let pid = format!("pid {}(", std::process::id());
+            let out = String::from_utf8_lossy(&out.stdout).into_owned();
+            out.lines().any(|line| line.contains(&pid) && line.contains("PreventUserIdleDisplaySleep"))
+        };
+        assert!(!listed());
+        let on = MacOs::keep_screen_on().unwrap();
+        assert!(listed());
+        drop(on);
+        assert!(!listed());
     }
 
     #[test]

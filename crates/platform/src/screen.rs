@@ -18,9 +18,11 @@ use std::io::Cursor;
 use std::sync::Mutex;
 
 use anycomputer_protocol::v1::Image;
+use fast_image_resize::images::{Image as Pixels, ImageRef};
+use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
-use image::imageops::{self, FilterType};
+use image::imageops;
 use image::{ExtendedColorType, ImageEncoder, ImageResult, RgbaImage};
 use xcap::Monitor;
 
@@ -216,7 +218,7 @@ impl Screen {
         let (x, y, w, h) = map.to_physical_rect(region)?;
         let crop = imageops::crop_imm(&raw, x, y, w, h).to_image();
         let (tw, th) = fit_within((w, h), self.bounds);
-        let img = if (tw, th) == (w, h) { crop } else { imageops::resize(&crop, tw, th, FilterType::Lanczos3) };
+        let img = if (tw, th) == (w, h) { crop } else { resize(&crop, (tw, th), FilterType::Lanczos3)? };
         encode(&img)
     }
 }
@@ -225,7 +227,18 @@ fn shrink(raw: RgbaImage, map: &ScreenMap) -> Result<Image, Error> {
     if raw.dimensions() == (map.shot_width, map.shot_height) {
         return encode(&raw);
     }
-    encode(&imageops::resize(&raw, map.shot_width, map.shot_height, FilterType::Triangle))
+    encode(&resize(&raw, (map.shot_width, map.shot_height), FilterType::Bilinear)?)
+}
+
+/// Like `imageops::resize`, but about ten times as fast, which matters on Retina displays.
+fn resize(img: &RgbaImage, (width, height): (u32, u32), filter: FilterType) -> Result<RgbaImage, Error> {
+    let error = |e: &dyn std::fmt::Display| Error::Capture(format!("can't resize the image: {e}"));
+    let from = ImageRef::new(img.width(), img.height(), img.as_raw(), PixelType::U8x4).map_err(|e| error(&e))?;
+    let mut to = Pixels::new(width, height, PixelType::U8x4);
+    // Screens aren't transparent.
+    let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(filter)).use_alpha(false);
+    Resizer::new().resize(&from, &mut to, &options).map_err(|e| error(&e))?;
+    Ok(RgbaImage::from_raw(width, height, to.into_vec()).expect("four bytes for each pixel"))
 }
 
 /// Largest encoded image. Claude Desktop refuses tool results over 1 MB, and the
@@ -361,5 +374,18 @@ mod tests {
         assert!(average < 6.0, "off by {average} on average");
         // Nothing but noise is as bad as it gets.
         assert_eq!(round_trip(&noisy(255)).0.mime_type, "image/jpeg");
+    }
+
+    #[test]
+    fn resizing_gives_the_same_picture() {
+        let img = noisy(60);
+        for (filter, slow) in [
+            (FilterType::Bilinear, imageops::FilterType::Triangle),
+            (FilterType::Lanczos3, imageops::FilterType::Lanczos3),
+        ] {
+            let (fast, slow) = (resize(&img, (600, 338), filter).unwrap(), imageops::resize(&img, 600, 338, slow));
+            let off = fast.as_raw().iter().zip(slow.as_raw()).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(off <= Some(2), "{filter:?} is off by {off:?}");
+        }
     }
 }

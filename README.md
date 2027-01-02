@@ -7,13 +7,156 @@ use the mouse and keyboard. Targets **macOS**, **Windows** and **Linux (X11)**.
 Any MCP client can drive it: Claude Code, Claude Desktop, Codex, Cursor, or
 your own agent. They all go through the app:
 
-- **Over stdio**, they start the `anycomputer` binary, which passes their calls
-  on to the app. It starts the app if needed, and needs no token.
-- **Over HTTP**, they connect to the app themselves, with its token.
+- **Over HTTP**, they connect to the app themselves, with its token. Use this
+  wherever the client supports it.
+- **Over stdio**, for clients that need it, they start the `anycomputer` binary,
+  which passes their calls on to the app. It starts the app if needed.
 
 So its pause button, log and permissions cover every one of them. Where there is
 no app, such as on a server, the binary can also control the computer
 [by itself](#without-the-app).
+
+## What agents can do
+
+An agent sees the screen and uses the mouse and keyboard, much as a person would.
+These are all the actions of the [protocol](#protocol), and they are the same on
+every system:
+
+| Action | What the computer does |
+|---|---|
+| `screenshot` | Captures the whole display, scaled down to fit 1920×1080 by default |
+| `zoom` | Captures part of the display at full resolution, to read small text |
+| `click` | Clicks the left, middle or right button, 1 to 3 times |
+| `mouse_move` | Moves the pointer |
+| `left_drag` | Presses the left button, moves in small steps, and releases it |
+| `left_mouse_down`, `left_mouse_up` | Press or release the left button, for drags with more steps |
+| `scroll` | Turns the wheel up, down, left or right by 1 to 50 clicks |
+| `type_text` | Types text, line breaks and non-English characters included, where the keyboard focus is |
+| `press_keys` | Presses keys and shortcuts, such as `ctrl+a Delete` |
+| `hold_keys` | Holds a key or shortcut for up to 10 seconds |
+| `get_cursor_position` | Says where the pointer is |
+| `open_app` | Opens an installed app by its name or, on macOS, switches to it if it is running. Not on Windows yet |
+| `find_elements` | Lists the buttons, fields and other elements of a window, as its app describes them. Only on macOS so far |
+| `click_element` | Presses one of them, by name or id. Only on macOS so far |
+| `list_windows` | Lists the open windows, front to back. Only on macOS so far |
+| `in_window` | Does `screenshot`, `click`, `scroll`, `type_text` or `press_keys` in one window [in the background](#working-side-by-side). Only on macOS so far |
+| `get_info` | Gives its version and the actions it knows. For programs, not agents, so it works while paused too |
+
+Clicks and scrolls can hold modifier keys, such as Shift.
+
+Where the systems differ:
+
+| | macOS | Windows | Linux |
+|---|---|---|---|
+| Version | 15 or later | 10 version 2004 or later | X11. [On Wayland](#linux), input only reaches XWayland windows |
+| Permissions | [Two to grant](#macos-permissions) | None | None on X11 |
+| `cmd` key | Command | Windows key | Super |
+| `Insert` key | Not available | Yes | Yes |
+| Characters that `press_keys` takes | Those on the current keyboard layout | Those on the current keyboard layout | Any |
+| Out of reach | | [Apps running as administrator, the lock screen and UAC prompts](#windows) | |
+
+What to know on all of them:
+
+- **The agent shares your pointer and keyboard**, unless it works in one window
+  [in the background](#working-side-by-side), which needs a Mac.
+- **It controls one display**, the main one. Without the app,
+  [`--display`](#without-the-app) picks another.
+- **Almost everything goes through the screen.** Agents can open an app by name,
+  without files or arguments. There are no actions to read files or the clipboard.
+
+## MCP tools
+
+The app serves them over Streamable HTTP, at `http://127.0.0.1:8765/mcp`. Clients
+that need stdio get the same ones from the
+[`anycomputer` binary](#the-anycomputer-command). Inputs with a `?` are optional:
+
+| Tool | Input | What it does |
+|---|---|---|
+| `computer_screenshot` | `window?` | Shows the whole display, or one window |
+| `computer_zoom` | `region` | Shows part of it at full resolution |
+| `computer_left_click`, `computer_right_click`, `computer_middle_click` | `coordinate?`, `text?`, `window?` | Clicks once. `text` is the modifiers to hold, such as `"shift"` |
+| `computer_double_click`, `computer_triple_click` | `coordinate?`, `text?`, `window?` | The same, two or three times with the left button |
+| `computer_mouse_move` | `coordinate` | Moves the pointer |
+| `computer_left_click_drag` | `start_coordinate?`, `coordinate` | Drags to `coordinate` |
+| `computer_left_mouse_down`, `computer_left_mouse_up` | `coordinate?` | Presses or releases the left button |
+| `computer_scroll` | `coordinate?`, `scroll_direction`, `scroll_amount?`, `text?`, `window?` | Scrolls 1 to 50 wheel clicks (5 by default) `up`, `down`, `left` or `right`. `text` is the modifiers to hold |
+| `computer_type` | `text`, `window?` | Types the text |
+| `computer_key` | `text`, `window?` | Presses keys, in the style of xdotool: `"Return"`, `"ctrl+s"`, `"cmd+shift+t"`, `"ctrl+a Delete"` |
+| `computer_hold_key` | `text`, `duration` | Holds keys for up to 10 seconds |
+| `computer_wait` | `duration` | Waits for up to 30 seconds |
+| `computer_cursor_position` | none | Says where the pointer is |
+| `computer_open_app` | `name` | Opens an installed app, such as `"Calculator"`. Not on Windows yet |
+| `computer_find` | `text?`, `window?` | Lists what is in a window: what fits `text`, which is part of a name or value, or a kind such as `"button"`. Only on macOS so far |
+| `computer_click_on` | `name?`, `id?`, `window?` | Presses the element with this name, such as `"Save"`, or an id from `computer_find`. Only on macOS so far |
+| `computer_list_windows` | none | Lists the open windows with their ids. Only on macOS so far |
+
+- **Coordinates** are `[x, y]` in pixels of the latest screenshot, and `region` is
+  `[x1, y1, x2, y2]`. They are never pixels of a zoomed image. The computer works
+  out the real place, also on Retina displays and when the screenshot was scaled
+  down. Without a coordinate, a tool acts where the pointer is.
+- **With a `window`**, an id from `computer_list_windows`, a tool works in that
+  window [in the background](#working-side-by-side). Coordinates are then pixels
+  of the latest screenshot of that window.
+- **Results**: `computer_screenshot` returns a picture and its size as text,
+  `computer_zoom` a picture, and `computer_cursor_position` text such as
+  `[640, 400]`. The others return `OK`. Pictures are PNGs, or JPEGs if that would
+  be over 0.7 MB. Results of screenshots, text and keys also say which window is
+  in front, if the system tells.
+- **Several calls at once** work, such as a click, text and a screenshot. A
+  screenshot or zoom soon after an action waits until the screen has reacted: at
+  least 0.4 seconds, and then until nothing moves, at most 1.5.
+- **Arguments that a tool doesn't have** are refused, so that a misspelled
+  `coordinate` can't turn into a click wherever the pointer is.
+- **Failures** are tool errors (`isError: true`) with a message that says what to
+  do, such as to ask the person to resume control or to grant a permission.
+
+This is what a client gets for one of them in `tools/list`. The others are in
+[`server.rs`](crates/mcp/src/server.rs):
+
+<!-- A test compares the table above and this definition with the code. -->
+```json
+{
+  "name": "computer_left_click",
+  "description": "Left-click at [x, y] (or at the pointer). Optional text holds modifier keys, e.g. \"shift\".",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "type": "object",
+    "properties": {
+      "coordinate": {
+        "description": "[x, y] in screenshot pixels. Omit to click where the pointer is.",
+        "type": ["array", "null"],
+        "items": { "type": "integer", "format": "int32" },
+        "minItems": 2,
+        "maxItems": 2
+      },
+      "text": {
+        "description": "Modifier keys to hold during the click, e.g. \"shift\" or \"ctrl+shift\".",
+        "type": ["string", "null"]
+      },
+      "window": {
+        "description": "The id of a window from computer_list_windows, to work in that window in the background.\nCoordinates are then pixels of the latest screenshot of that window.",
+        "type": ["integer", "null"],
+        "format": "uint32",
+        "minimum": 1
+      }
+    }
+  }
+}
+```
+
+Tools that work on every system start with `computer_`. Any that are only for one
+system would start with its name, such as `macos_`, but there are none yet. The rest
+of the name and the inputs follow Claude's own computer-use tool, so your agent can
+[forward its calls](#using-with-claudes-built-in-computer-use-tool).
+
+## Working side by side
+
+On a Mac, an agent can work in one window while you use another, even if yours
+covers it. Your pointer, the keyboard focus and the order of the windows stay as
+they are, and moving the mouse doesn't pause the agent. Pausing it yourself does.
+
+TODO limits
 
 ## Layout
 
@@ -49,70 +192,28 @@ Version 1 is stable. [`computer.proto`](crates/protocol/proto/anycomputer/v1/com
 starts with the rules for changing it, and CI refuses changes that break
 existing callers or computers.
 
-## Tools
-
-Naming convention: tools that work on every supported OS are
-`computer_*`; OS-specific tools get the OS as prefix (`macos_*`, none yet).
-After the prefix, names and inputs mirror the actions of Claude's built-in
-computer-use tool, so an agent loop that uses the built-in tool can forward
-calls by adding `computer_` (see
-[Using with Claude's built-in tool](#using-with-claudes-built-in-computer-use-tool)).
-
-| Tool | Input |
-|---|---|
-| `computer_screenshot` | – (returns a PNG, or a JPEG if that is over 0.7 MB; at most 1920×1080 by default) |
-| `computer_zoom` | `region: [x1, y1, x2, y2]`: full-resolution view of part of the screen |
-| `computer_left_click`, `computer_right_click`, `computer_middle_click`, `computer_double_click`, `computer_triple_click` | `coordinate?: [x, y]`, `text?`: modifiers to hold, e.g. `"shift"` |
-| `computer_mouse_move` | `coordinate` |
-| `computer_left_click_drag` | `start_coordinate?`, `coordinate` |
-| `computer_left_mouse_down`, `computer_left_mouse_up` | `coordinate?` |
-| `computer_scroll` | `coordinate?`, `scroll_direction` (`up`/`down`/`left`/`right`), `scroll_amount?` (1–50, default 5), `text?` |
-| `computer_type` | `text` |
-| `computer_key` | `text`: xdotool-style, e.g. `"Return"`, `"ctrl+s"`, `"cmd+shift+t"`, `"ctrl+a Delete"` |
-| `computer_hold_key` | `text`, `duration` (seconds, ≤ 10) |
-| `computer_wait` | `duration` (seconds, ≤ 30) |
-| `computer_cursor_position` | – |
-| `computer_open_app` | `name`: an installed app, e.g. `"Calculator"`. Opens it or, on macOS, switches to it if it is running |
-| `computer_find` | `text?`: part of a name or value, or a kind such as `"button"`, `window?`: a window id. Lists what is in the window (macOS only for now) |
-| `computer_click_on` | `name` (the whole name, e.g. `"Save"`) or `id` (from `computer_find`), `window?` (macOS only for now) |
-
-All coordinates are pixels in the latest screenshot. The server maps them to
-the OS coordinate space: on Retina Macs, screenshot pixels → points, and
-downscaled screenshots → full resolution. Failures come back as tool errors
-(`isError: true`) with a message the model can act on. Arguments that a tool
-doesn't have are refused, so that a misspelled `coordinate` can't turn into a
-click wherever the pointer is.
-
-Agents can send several calls together, such as a click, text and a
-screenshot. A screenshot or zoom soon after an action waits until the screen
-has reacted: at least 0.4 seconds, and then until nothing moves, at most 1.5.
-Results of screenshots, text and keys say which window is in front, if the
-system tells.
-
-`computer_open_app` takes the name of an app and nothing else: no paths, files or
-arguments. It doesn't work on Windows yet.
-
-`computer_find` and `computer_click_on` use what apps tell assistive software
-about their windows, so they work without a screenshot. Without `text`, `computer_find` lists
-what is in view. With it, it also searches what is scrolled out of view, and then the
-app's menus. `computer_click_on` asks the app to press the element, which leaves the
-pointer where it is. Only if the app can't do that does it click with the pointer. It
-clicks nothing if the name fits no element or several, and lists what comes close.
-Passwords in fields are never shown, and agents can't use the anycomputer window.
-
 ## Safety model
 
 - **You can see when an agent is in control**: a pink frame around the
-  screen and an "Agent in control · ⌘⇧Esc to pause" label at the top appear
+  screen and an "Agent in control. ⌘⇧Esc to pause." label at the top appear
   on the first agent action. They hide after 20 idle seconds or when control
-  is paused. Clicks pass through them, and they never take focus.
+  is paused. Clicks pass through them, and they never take focus. The icon in
+  the menu bar and the top of the app's window show the same, and whether agents
+  are paused or a permission is missing.
 - **Pause at any time**: tray menu, the window's Pause button, or the global
   hotkey **⌘⇧Esc** (macOS) / **Ctrl+Alt+Esc** (Windows) /
   **Ctrl+Shift+Esc** (Linux). The hotkey only pauses; resuming is a
   deliberate click.
 - **Human takeover**: if the pointer moves between agent actions (you
   grabbed the mouse), control pauses and the app's window opens, where you can
-  resume. You can turn this off there, but agents can't.
+  resume. You can turn this off there, but agents can't. In the first 3 seconds
+  after you resume, moving the mouse doesn't pause again.
+- **Agents wait while you type** (macOS): their next click or key press comes once
+  you haven't typed for 2 seconds. After 30 seconds, it is refused instead.
+- **The screen stays on while an agent works** (macOS), so that the Mac doesn't
+  lock in the middle of a job. Once agents have done nothing for 5 minutes,
+  control is paused or the app ends, your Mac's own settings decide again. You
+  can still lock it yourself at any time.
 - **Cancelling stops an action halfway**: when the MCP client cancels a call,
   it ends within about a second, and held keys and buttons are let go.
 - **Agents can't operate the app itself**: clicks, drags and scrolls on its
@@ -121,9 +222,10 @@ Passwords in fields are never shown, and agents can't use the anycomputer window
   (including screenshots) is refused.
 - **Loopback + token**: HTTP listens on `127.0.0.1` only, requires
   `Authorization: Bearer <token>`, and validates the `Host` header (against
-  DNS rebinding). Programs that connect over HTTP send the token to whatever
-  listens on that port, so keep the app running if others use this computer too.
-  The `anycomputer` binary checks first that it is the app. The app stores its
+  DNS rebinding). While the app isn't running, another user's program could
+  listen on that port, and a client with the token in its settings would send it
+  there. Claude Code and Codex can get it from `anycomputer auth-headers` instead,
+  which checks first that it is the app, as the binary does over stdio. The app stores its
   token in its data directory, readable only by you (mode 0600; on Windows, your
   user profile's permissions).
 - **Pausing survives restarts**: a paused app stays paused when you reopen it
@@ -333,42 +435,59 @@ installing the app, restart Claude Desktop.
 
 ### Other agents
 
-The app's window shows these filled in. `/path/to/anycomputer` is the
-[binary in the app](#the-anycomputer-command).
+The app's window shows these filled in. They connect over HTTP, so the app has to
+be open: on a Mac, tick **Open at login** in its window if you like.
+`/path/to/anycomputer` is the [binary in the app](#the-anycomputer-command), which
+hands the token only to Claude Code and Codex themselves, and only if it is really
+the app that listens there.
 
-**Claude Code**:
-
-```bash
-claude mcp add computer -- /path/to/anycomputer stdio
-```
-
-**Codex** (`~/.codex/config.toml`):
-
-```toml
-[mcp_servers.computer]
-command = "/path/to/anycomputer"
-args = ["stdio"]
-```
-
-The binary starts the app in the background when the agent uses the first tool.
-If you quit the app after that, the agent can't bring it back: it is told to ask
-you. Before the binary sends the app's token, it checks that it really talks to
-the app.
-
-**Over HTTP**, the app has to be running. Claude Code:
+**Claude Code**, on macOS and Linux:
 
 ```bash
-claude mcp add --transport http computer http://127.0.0.1:8765/mcp --header "Authorization: Bearer <token>"
+claude mcp add-json --scope user computer '{"type":"http","url":"http://127.0.0.1:8765/mcp","headersHelper":"/path/to/anycomputer auth-headers"}'
 ```
 
-Codex versions that support streamable HTTP servers (check your version's docs
-for the exact keys):
+On Windows:
+
+```bash
+claude mcp add --scope user --transport http computer http://127.0.0.1:8765/mcp --header "Authorization: Bearer <token>"
+```
+
+**Codex** (`~/.codex/config.toml`). If your version doesn't know
+`http_headers_helper`, use `http_headers = { Authorization = "Bearer <token>" }`:
 
 ```toml
 [mcp_servers.computer]
 url = "http://127.0.0.1:8765/mcp"
-bearer_token_env_var = "ANYCOMPUTER_TOKEN"
+http_headers_helper = "/path/to/anycomputer auth-headers"
 ```
+
+**Others**, such as Cursor:
+
+```json
+{
+  "mcpServers": {
+    "computer": {
+      "type": "http",
+      "url": "http://127.0.0.1:8765/mcp",
+      "headers": { "Authorization": "Bearer <token>" }
+    }
+  }
+}
+```
+
+**Tools without HTTP** start the binary:
+
+```json
+{
+  "mcpServers": {
+    "computer": { "command": "/path/to/anycomputer", "args": ["stdio"] }
+  }
+}
+```
+
+It starts the app in the background when the agent uses the first tool. If you
+quit the app after that, the agent can't bring it back: it is told to ask you.
 
 ## Using with Claude's built-in computer-use tool
 
@@ -417,8 +536,8 @@ cargo test -p anycomputer-cli --test windows_desktop -- --ignored   # Windows
   arrive, and that screenshots show the window where it is. They also check
   that control pauses when you move the pointer, and that HTTP needs the token.
   Set `ANYCOMPUTER_APP` to the desktop app's executable to also test the app,
-  including refusals on its own window, the pause hotkey, and the binary that
-  starts it and passes calls on to it. On macOS, the
+  including refusals on its own window, the pause hotkey, keeping the screen on
+  (macOS), and the binary that starts it and passes calls on to it. On macOS, the
   terminal needs the [two permissions](#macos-permissions). On Linux you can
   run them without touching your desktop:
   `xvfb-run -s "-screen 0 2560x1440x24" cargo test ...`

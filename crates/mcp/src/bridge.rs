@@ -61,6 +61,52 @@ pub struct Bridge {
     closing: CancellationToken,
 }
 
+impl App {
+    fn url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    /// The token, for a program that connects over HTTP by itself. Doesn't start
+    /// the app: such programs ask again as soon as the connection breaks off, even
+    /// if the person has just quit the app to stop them.
+    pub async fn verified_token(&self) -> Result<String, String> {
+        let verified = self.verify().await?;
+        verified.map(|(_, token)| token).ok_or_else(|| "The anycomputer app is not running. Open it first.".into())
+    }
+
+    /// The token, if the app listens there, and a client to connect to it with.
+    /// Returns nothing if the app isn't there, or not ready yet.
+    async fn verify(&self) -> Result<Option<(reqwest::Client, String)>, String> {
+        // Never through a proxy or to another address.
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .pool_max_idle_per_host(0)
+            .connect_timeout(CONNECT)
+            .build()
+            .map_err(|e| format!("Can't connect to the anycomputer app: {e}."))?;
+
+        // Anyone's program may listen there while the app isn't running, so send
+        // the token only to one that knows it already.
+        let challenge = http::generate_token();
+        let asked = client.get(format!("{}/identity/{challenge}", self.url())).timeout(HANDSHAKE).send();
+        let Ok(answer) = asked.await else { return Ok(None) };
+        let token = std::fs::read_to_string(&self.token_file).map_err(|e| {
+            format!("Can't read the token of the anycomputer app from {}: {e}.", self.token_file.display())
+        })?;
+        let token = token.trim();
+        let expected = http::identity(token, &challenge);
+        if answer.content_length() != Some(expected.len() as u64) || answer.text().await.ok() != Some(expected) {
+            return Err(format!(
+                "Another program is using port {} of this computer, such as the anycomputer app of another user, or \
+                 an older version of it. Ask the user to quit it, and then to open their own anycomputer app.",
+                self.port
+            ));
+        }
+        Ok(Some((client, token.into())))
+    }
+}
+
 #[derive(Default)]
 struct State {
     /// Whether the app has answered before.
@@ -130,35 +176,8 @@ impl Bridge {
 
     /// Returns nothing if the app isn't there, or not ready yet.
     async fn try_connect(&self) -> Result<Option<Connection>, String> {
-        let url = format!("http://127.0.0.1:{}", self.app.port);
-        // Never through a proxy or to another address.
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .pool_max_idle_per_host(0)
-            .connect_timeout(CONNECT)
-            .build()
-            .map_err(|e| format!("Can't connect to the anycomputer app: {e}."))?;
-
-        // Anyone's program may listen there while the app isn't running, so send
-        // the token only to one that knows it already.
-        let challenge = http::generate_token();
-        let asked = client.get(format!("{url}/identity/{challenge}")).timeout(HANDSHAKE).send();
-        let Ok(answer) = asked.await else { return Ok(None) };
-        let token = std::fs::read_to_string(&self.app.token_file).map_err(|e| {
-            format!("Can't read the token of the anycomputer app from {}: {e}.", self.app.token_file.display())
-        })?;
-        let token = token.trim();
-        let expected = http::identity(token, &challenge);
-        if answer.content_length() != Some(expected.len() as u64) || answer.text().await.ok() != Some(expected) {
-            return Err(format!(
-                "Another program is using port {} of this computer, such as the anycomputer app of another user, or \
-                 an older version of it. Ask the user to quit it, and then to open their own anycomputer app.",
-                self.app.port
-            ));
-        }
-
-        let mut config = StreamableHttpClientTransportConfig::with_uri(format!("{url}/mcp"))
+        let Some((client, token)) = self.app.verify().await? else { return Ok(None) };
+        let mut config = StreamableHttpClientTransportConfig::with_uri(format!("{}/mcp", self.app.url()))
             .auth_header(token)
             .reinit_on_expired_session(false);
         // If the app ends during a call, its answer is lost. By default, this would

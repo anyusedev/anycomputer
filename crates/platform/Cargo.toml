@@ -9,12 +9,16 @@ license.workspace = true
 anycomputer-protocol.workspace = true
 async-trait.workspace = true
 enigo.workspace = true
+fast_image_resize.workspace = true
 image.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 xcap.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13"
@@ -25,7 +29,16 @@ dispatch2 = "0.3"
 libc = "0.2"
 objc2-application-services = { version = "0.3", default-features = false, features = ["std", "AXError", "AXUIElement", "AXValue", "HIServices", "libc"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFCGTypes", "CFDictionary", "CFNumber", "CFString"] }
-objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEvent", "CGEventSource", "CGEventTypes", "CGGeometry", "CGRemoteOperation", "CGWindow"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = [
+    "std",
+    "CGEvent",
+    "CGEventSource",
+    "CGEventTypes",
+    "CGGeometry",
+    "CGRemoteOperation",
+    "CGWindow",
+    "libc",
+] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

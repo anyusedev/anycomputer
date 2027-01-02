@@ -105,6 +105,30 @@ for (const [name, size] of [
   save(name, await render(size, PADDED));
 }
 
+// The Mac's menu bar: black on nothing, as macOS colours it. 18 points high, at 2x.
+// Its frame is two points wide, and sits on whole pixels.
+const line = (d) => `<path d="${d}" fill="none" stroke="#000" stroke-linecap="round" stroke-linejoin="round"/>`;
+const outline =
+  '<rect x="2" y="2" width="18" height="11.5" rx="2.5" fill="none" stroke="#000" stroke-width="2"/>' + line("M8 17H14");
+const any = `<g stroke-width="1.7">${line("M7.2 4.7L11 11.2L14.8 4.7")}</g><g stroke-width="1">${line("M8.6 6.6H13.4")}</g>`;
+for (const [name, drawing] of [
+  ["ready", outline + any],
+  ["paused", outline + line("M9 6V9.5M13 6V9.5")],
+  ["problem", outline + line("M11 5V7.7M11 10.4V10.5")],
+  // A full screen with the mark cut out.
+  [
+    "in-control",
+    `<mask id="mark"><rect width="22" height="18" fill="#fff"/>${any}</mask>` +
+      `<rect x="1" y="1" width="20" height="13.5" rx="3.5" mask="url(#mark)"/>${line("M8 17H14")}`,
+  ],
+]) {
+  await page.setViewportSize({ width: 44, height: 36 });
+  await page.setContent(
+    `<body style="margin:0;background:transparent"><svg xmlns="http://www.w3.org/2000/svg" width="44" height="36" viewBox="0 0 22 18" stroke-width="2" style="display:block">${drawing}</svg>`,
+  );
+  save(`menu-bar-${name}.png`, await page.screenshot({ omitBackground: true }));
+}
+
 const windows = [];
 // The first is the one Tauri uses for the window and the tray on Windows.
 for (const size of [32, 16, 24, 48, 64, 256]) windows.push({ size, png: await render(size, FULL) });

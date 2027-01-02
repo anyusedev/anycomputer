@@ -231,6 +231,7 @@ fn record(e: &NSEvent, events: &Mutex<Vec<Event>>) -> bool {
     let mods = mods(e.modifierFlags());
     let press = |button| Event::Press { button, at: at(), clicks: e.clickCount() as u32, mods };
     let release = |button| Event::Release { button, at: at() };
+    let moved = |dragging| Event::Move { at: at(), by: Some((e.deltaX() as i32, e.deltaY() as i32)), dragging };
     let mut pass_on = false;
     let event = match e.r#type() {
         NSEventType::LeftMouseDown => press(Button::Left),
@@ -239,8 +240,8 @@ fn record(e: &NSEvent, events: &Mutex<Vec<Event>>) -> bool {
         NSEventType::LeftMouseUp => release(Button::Left),
         NSEventType::RightMouseUp => release(Button::Right),
         NSEventType::OtherMouseUp => release(Button::Middle),
-        NSEventType::MouseMoved => Event::Move { at: at(), dragging: false },
-        NSEventType::LeftMouseDragged => Event::Move { at: at(), dragging: true },
+        NSEventType::MouseMoved => moved(false),
+        NSEventType::LeftMouseDragged => moved(true),
         NSEventType::ScrollWheel => {
             let (x, y) = (e.scrollingDeltaX(), e.scrollingDeltaY());
             let (direction, amount) = match (x, y) {

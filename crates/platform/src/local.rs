@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anycomputer_protocol::v1::in_window::Action as InWindowAction;
 use anycomputer_protocol::v1::perform_request::Action;
@@ -16,6 +16,7 @@ use anycomputer_protocol::{ACTIONS, Computer};
 use enigo::{Axis, Direction, Key};
 use image::RgbaImage;
 use tokio::sync::Mutex;
+use tokio::time::Instant;
 
 use crate::controller::{self, Controller};
 use crate::elements::{Elements, Pressed};
@@ -28,6 +29,11 @@ use crate::{Error, apps, audit};
 const MAX_CLICKS: u32 = 3;
 const MAX_SCROLL: u32 = 50;
 const MAX_HOLD_SECS: f64 = 10.0;
+/// How long the person must not have typed before an agent uses the mouse or the
+/// keyboard, which would mix with what they type, or send it elsewhere.
+const TYPING_ENDS: Duration = Duration::from_secs(2);
+/// How long an action waits for that.
+const WAIT_FOR_TYPING: Duration = Duration::from_secs(30);
 
 /// How long an app gets to start reacting to input before a picture is taken.
 const REACTION: Duration = Duration::from_millis(400);
@@ -244,18 +250,8 @@ impl LocalComputer {
 
     /// Where a pixel of the latest picture of a window is now.
     fn point_in(&self, window: &OpenWindow, at: Option<Point>) -> Result<(i32, i32), Error> {
-        let Point { x, y } = at.ok_or_else(|| missing("coordinate"))?;
-        let map = self.pictures.lock().unwrap().get(&window.id).copied();
-        let why = match map {
-            Some(map) if (map.logical_width, map.logical_height) == window.size => {
-                // It may have moved since.
-                let (origin_x, origin_y) = window.origin;
-                return ScreenMap { origin_x, origin_y, ..map }.to_logical(x, y);
-            }
-            Some(_) => "the window has another size now",
-            None => "coordinates in a window are pixels of a screenshot of it, and there is none yet",
-        };
-        Err(Error::Refused(format!("{why}; take a screenshot of that window first")))
+        let at = at.ok_or_else(|| missing("coordinate"))?;
+        locate(at, self.pictures.lock().unwrap().get(&window.id), window)
     }
 
     /// Carry out an action that the controller has admitted.
@@ -362,17 +358,20 @@ impl LocalComputer {
         let _running = match self.controller.begin() {
             Ok(running) => running,
             Err(e) => {
-                self.controller.record(name, detail, controller::Outcome::Blocked(e.to_string()));
+                self.controller.record(name, detail, controller::Outcome::Blocked(audit::failure(&e)));
                 return Err(e);
             }
         };
-        // Moving the mouse is no reason to stop an agent that doesn't use it.
-        let pointer = match &action {
-            Some(Action::InWindow(_) | Action::ListWindows(_)) => None,
-            _ => self.input.location().await.ok(),
-        };
-        if let Err(e) = self.controller.admit(pointer) {
-            self.controller.record(name, detail, controller::Outcome::Blocked(e.to_string()));
+        // What goes to one window doesn't use the pointer or the keyboard focus, so
+        // the person can go on using them.
+        let shared = !matches!(action, Some(Action::InWindow(_) | Action::ListWindows(_)));
+        let uses_input = shared
+            && !matches!(action, None | Some(Action::Screenshot(_) | Action::Zoom(_) | Action::GetCursorPosition(_)));
+        let quiet = !uses_input || typing_ended(Current::since_typing, || self.controller.is_paused()).await;
+        let pointer = if shared { self.input.location().await.ok() } else { None };
+        let admitted = self.controller.admit(pointer);
+        if let Err(e) = admitted.and_then(|()| if quiet { Ok(()) } else { Err(Error::Refused(TYPING.into())) }) {
+            self.controller.record(name, detail, controller::Outcome::Blocked(audit::failure(&e)));
             return Err(e);
         }
         let moves_pointer = action.as_ref().is_some_and(moves_pointer);
@@ -390,6 +389,21 @@ impl LocalComputer {
         self.controller.record(name, cancelled.detail.take().unwrap_or_default(), outcome);
         result
     }
+}
+
+const TYPING: &str = "the user is typing; wait a moment, take a new screenshot, and then try again";
+
+/// Wait until the person has stopped typing, or control is paused. Returns
+/// whether that happened in time.
+async fn typing_ended(since_typing: impl Fn() -> Option<Duration>, paused: impl Fn() -> bool) -> bool {
+    let started = Instant::now();
+    while since_typing().is_some_and(|since| since < TYPING_ENDS) && !paused() {
+        if started.elapsed() >= WAIT_FOR_TYPING {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    true
 }
 
 /// Records an action that is dropped halfway, unless its detail was taken.
@@ -430,6 +444,20 @@ impl Computer for LocalComputer {
 /// Run something that waits for other processes.
 async fn blocking<T: Send + 'static>(run: impl FnOnce() -> Result<T, Error> + Send + 'static) -> Result<T, Error> {
     tokio::task::spawn_blocking(run).await.map_err(|e| Error::Input(e.to_string()))?
+}
+
+/// Where a pixel of a picture of the window, with this map, is now.
+fn locate(Point { x, y }: Point, picture: Option<&ScreenMap>, window: &OpenWindow) -> Result<(i32, i32), Error> {
+    let why = match picture {
+        Some(map) if (map.logical_width, map.logical_height) == window.size => {
+            // It may have moved since.
+            let (origin_x, origin_y) = window.origin;
+            return ScreenMap { origin_x, origin_y, ..*map }.to_logical(x, y);
+        }
+        Some(_) => "the window has another size now",
+        None => "coordinates in a window are pixels of a screenshot of it, and there is none yet",
+    };
+    Err(Error::Refused(format!("{why}; take a screenshot of that window first")))
 }
 
 /// Wait until the screen, as `glimpse` sees it, has reacted to the input.
@@ -562,6 +590,25 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test(start_paused = true)]
+    async fn waits_for_the_person_to_stop_typing() {
+        let start = Instant::now();
+        // They type for five seconds.
+        let since_typing = || Some(start.elapsed().saturating_sub(Duration::from_secs(5)));
+        assert!(typing_ended(since_typing, || false).await);
+        assert!((7.0..7.5).contains(&start.elapsed().as_secs_f64()), "{:?}", start.elapsed());
+
+        let start = Instant::now();
+        assert!(!typing_ended(|| Some(Duration::ZERO), || false).await, "it went on while they typed");
+        assert!(start.elapsed() >= WAIT_FOR_TYPING);
+
+        // Nothing to wait for.
+        let start = Instant::now();
+        assert!(typing_ended(|| Some(Duration::ZERO), || true).await);
+        assert!(typing_ended(|| None, || false).await);
+        assert_eq!(start.elapsed(), Duration::ZERO);
+    }
+
     #[test]
     fn checks_limits() {
         let click = |count| Action::Click(Click { count, ..Default::default() });
@@ -615,6 +662,21 @@ mod tests {
         assert_eq!(one_line(" a\nb\u{7}\t c "), "a b c");
         assert_eq!(one_line(&"é".repeat(100)), "é".repeat(100));
         assert_eq!(one_line(&"é".repeat(101)), format!("{}…", "é".repeat(100)));
+    }
+
+    #[test]
+    fn coordinates_in_a_window_follow_it() {
+        let window = |origin, size| OpenWindow { id: 7, pid: 1, app: "".into(), title: "".into(), origin, size };
+        let bounds = ScreenshotBounds { max_width: 400, max_height: 400 };
+        // On a Retina display: a picture half as large as its 800x600 points.
+        let map = ScreenMap::new((10, 20), (800, 600), (1600, 1200), bounds);
+        let at = Point { x: 100, y: 50 };
+        assert_eq!(locate(at, Some(&map), &window((10, 20), (800, 600))), Ok((211, 121)));
+        assert_eq!(locate(at, Some(&map), &window((-90, 20), (800, 600))), Ok((111, 121)), "it moved");
+        assert!(matches!(locate(at, Some(&map), &window((10, 20), (801, 600))), Err(Error::Refused(_))));
+        assert!(matches!(locate(at, None, &window((10, 20), (800, 600))), Err(Error::Refused(_))));
+        let outside = Point { x: 400, y: 50 };
+        assert!(matches!(locate(outside, Some(&map), &window((10, 20), (800, 600))), Err(Error::OutOfBounds { .. })));
     }
 
     /// Values that a newer caller may send. They must not become something else.

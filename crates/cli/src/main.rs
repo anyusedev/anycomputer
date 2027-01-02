@@ -3,6 +3,7 @@
 //! the desktop app, which it starts if needed. With `--standalone`, it controls
 //! the computer by itself, and so does `anycomputer http`, a headless server for
 //! clients that connect over Streamable HTTP.
+//! `anycomputer auth-headers` is for those that connect to the app over HTTP.
 //! `anycomputer extension` is for the extension for Claude Desktop.
 
 mod app;
@@ -50,6 +51,12 @@ enum Command {
         #[command(flatten)]
         options: Options,
     },
+    /// Print the headers that a client of the app's HTTP server has to send, as JSON.
+    ///
+    /// For clients that get them from a command, such as Claude Code (`headersHelper`) and Codex
+    /// (`http_headers_helper`). Their settings then don't need the token, and it only goes to the
+    /// app: this fails if another program listens in its place.
+    AuthHeaders,
     /// Run the installed app's executable over stdin/stdout, for Claude Desktop's extension.
     #[command(hide = true)]
     Extension,
@@ -150,6 +157,11 @@ async fn serve(cli: Cli) -> anyhow::Result<()> {
         Some(Command::Http { port, token, options }) => (Transport::Http { port, token }, options),
         Some(Command::Stdio { standalone: true, options }) => (Transport::Stdio, options),
         Some(Command::Stdio { standalone: false, options }) => return bridge(options).await,
+        Some(Command::AuthHeaders) => {
+            let token = app::app()?.verified_token().await.map_err(anyhow::Error::msg)?;
+            println!("{}", serde_json::json!({"Authorization": format!("Bearer {token}")}));
+            return Ok(());
+        }
         // The extension gets here only if the installed app couldn't take over.
         Some(Command::Extension) | None => return bridge(Options::default()).await,
     };
