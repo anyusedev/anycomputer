@@ -39,6 +39,6 @@ impl Os for Linux {
             Some(String::from_utf8_lossy(&reply.value).into_owned()).filter(|text| !text.is_empty())
         };
         let title = atom("_NET_WM_NAME").and_then(text).or_else(|| text(AtomEnum::WM_NAME.into()));
-        Some(Window { app: app.unwrap_or_default(), title: title.unwrap_or_default() })
+        Some(Window { app: app.unwrap_or_default(), title: title.unwrap_or_default(), id: 0 })
     }
 }

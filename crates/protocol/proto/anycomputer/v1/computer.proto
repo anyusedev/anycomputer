@@ -65,6 +65,8 @@ message PerformRequest {
     GetCursorPosition get_cursor_position = 12;
     GetInfo get_info = 13;
     OpenApp open_app = 14;
+    ListWindows list_windows = 17;
+    InWindow in_window = 18;
   }
 }
 
@@ -76,6 +78,7 @@ message PerformResponse {
     CursorPosition cursor_position = 3;
     Error error = 4;
     Info info = 5;
+    Windows windows = 7;
   }
 }
 
@@ -210,6 +213,37 @@ message OpenApp {
   string name = 1;
 }
 
+// Ask which windows are open. Returns Windows.
+message ListWindows {}
+
+// Do something in one window without disturbing the person at the computer: the
+// pointer doesn't move, the window stays where it is, even behind others, and the
+// keyboard keeps typing into the window in front. Returns what the action
+// returns by itself.
+//
+// Points are pixels of the latest picture of that window, not of the screen.
+// Answers CODE_REFUSED if the window has another size than in that picture, or
+// if there is none yet.
+//
+// Not every app takes input this way. The computer can't always tell, so look at
+// a picture of the window afterwards.
+message InWindow {
+  // The id of a Window. Required.
+  uint32 window = 1;
+  // Required. If this is missing, it is an action that the computer doesn't know
+  // in a window. It answers with CODE_UNSUPPORTED.
+  oneof action {
+    // See the window, without what covers it.
+    Screenshot screenshot = 2;
+    // `at` is required here, as the pointer isn't used.
+    Click click = 3;
+    Scroll scroll = 4;
+    // At the keyboard focus that the window itself has.
+    TypeText type_text = 5;
+    PressKeys press_keys = 6;
+  }
+}
+
 // The action was carried out.
 message Done {
   // For keys and text: the window that was in front just before, which most
@@ -226,6 +260,8 @@ message Window {
   string app = 1;
   // May be empty, and may be cut short.
   string title = 2;
+  // Names the window for as long as it is open. 0 if unknown.
+  uint32 id = 3;
 }
 
 message Image {
@@ -239,6 +275,11 @@ message Image {
   uint32 height = 4;
   // The window that was in front. Missing if unknown.
   Window front_window = 5;
+}
+
+message Windows {
+  // From front to back.
+  repeated Window windows = 1;
 }
 
 message CursorPosition {

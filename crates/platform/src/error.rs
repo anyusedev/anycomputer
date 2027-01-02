@@ -32,6 +32,8 @@ pub enum Error {
     Input(String),
     #[error("the anycomputer version on this computer doesn't know this {0}; it may need an update")]
     Unsupported(&'static str),
+    #[error("working in a window in the background isn't possible on this system yet; use the tools without a window")]
+    NoBackground,
 }
 
 impl From<Error> for v1::Error {
@@ -44,7 +46,7 @@ impl From<Error> for v1::Error {
             Error::Refused(_) => Code::Refused,
             Error::Capture(_) => Code::CaptureFailed,
             Error::Input(_) => Code::InputFailed,
-            Error::Unsupported(_) => Code::Unsupported,
+            Error::Unsupported(_) | Error::NoBackground => Code::Unsupported,
         };
         Self { code: code.into(), message: error.to_string() }
     }

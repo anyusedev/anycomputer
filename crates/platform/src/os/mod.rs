@@ -5,7 +5,8 @@
 use std::time::Duration;
 
 use anycomputer_protocol::v1::Window;
-use enigo::{Coordinate, Enigo, Key, Mouse, NewConError};
+use enigo::{Axis, Button, Coordinate, Enigo, Key, Mouse, NewConError};
+use image::RgbaImage;
 use xcap::Monitor;
 
 use crate::Error;
@@ -25,6 +26,18 @@ pub(crate) use self::linux::Linux as Current;
 pub(crate) use self::macos::MacOs as Current;
 #[cfg(windows)]
 pub(crate) use self::windows::Windows as Current;
+
+/// A window that an agent can work in, in the background.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct OpenWindow {
+    pub id: u32,
+    pub pid: i32,
+    pub app: String,
+    pub title: String,
+    /// In global logical coordinates.
+    pub origin: (i32, i32),
+    pub size: (u32, u32),
+}
 
 /// The permissions that a user grants an app, on systems that have them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -121,7 +134,53 @@ pub(crate) trait Os {
     fn front_window() -> Option<Window> {
         let windows = xcap::Window::all().ok()?;
         let front = windows.iter().find(|w| w.is_focused().unwrap_or(false))?;
-        Some(Window { app: front.app_name().unwrap_or_default(), title: front.title().unwrap_or_default() })
+        Some(Window {
+            app: front.app_name().unwrap_or_default(),
+            title: front.title().unwrap_or_default(),
+            id: front.id().unwrap_or_default(),
+        })
+    }
+
+    /// The open windows from front to back, without those of this process.
+    fn windows() -> Result<Vec<OpenWindow>, Error> {
+        Err(Error::NoBackground)
+    }
+
+    /// A picture of a window, without what covers it.
+    fn capture_window(_window: &OpenWindow) -> Result<RgbaImage, Error> {
+        Err(Error::NoBackground)
+    }
+
+    // The input below goes to one window, and leaves the pointer and the keyboard
+    // focus alone. Points are global logical ones.
+
+    fn click_in(
+        _window: &OpenWindow,
+        _at: (i32, i32),
+        _button: Button,
+        _count: u32,
+        _modifiers: &[Key],
+    ) -> Result<(), Error> {
+        Err(Error::NoBackground)
+    }
+
+    fn scroll_in(
+        _window: &OpenWindow,
+        _at: (i32, i32),
+        _amount: i32,
+        _axis: Axis,
+        _modifiers: &[Key],
+    ) -> Result<(), Error> {
+        Err(Error::NoBackground)
+    }
+
+    fn type_in(_window: &OpenWindow, _character: char) -> Result<(), Error> {
+        Err(Error::NoBackground)
+    }
+
+    /// Press these keys together.
+    fn press_in(_window: &OpenWindow, _keys: &[Key]) -> Result<(), Error> {
+        Err(Error::NoBackground)
     }
 
     /// The apps that can be opened by name; none if that doesn't work here.

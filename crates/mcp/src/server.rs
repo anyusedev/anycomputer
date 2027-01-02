@@ -4,15 +4,18 @@
 //! other MCP client sees a familiar interface.
 
 use std::borrow::Cow;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anycomputer_protocol::Computer;
+use anycomputer_protocol::v1::in_window::Action as InWindowAction;
 use anycomputer_protocol::v1::perform_request::Action;
 use anycomputer_protocol::v1::perform_response::Result as Outcome;
 use anycomputer_protocol::v1::{
-    Button, Click, CursorPosition, Done, GetCursorPosition, HoldKeys, LeftDrag, LeftMouseDown, LeftMouseUp, MouseMove,
-    OpenApp, Point, PressKeys, Region, Screenshot, Scroll, ScrollDirection, TypeText, Window, Zoom,
+    Button, Click, CursorPosition, Done, GetCursorPosition, HoldKeys, InWindow, LeftDrag, LeftMouseDown, LeftMouseUp,
+    ListWindows, MouseMove, OpenApp, Point, PressKeys, Region, Screenshot, Scroll, ScrollDirection, TypeText, Window,
+    Windows, Zoom,
 };
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -81,6 +84,9 @@ pub struct ClickArgs {
     pub coordinate: Option<Coordinate>,
     /// Modifier keys to hold during the click, e.g. "shift" or "ctrl+shift".
     pub text: Option<String>,
+    /// The id of a window from computer_list_windows, to work in that window in the background.
+    /// Coordinates are then pixels of the latest screenshot of that window.
+    pub window: Option<NonZeroU32>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -130,6 +136,9 @@ pub struct ScrollArgs {
     pub scroll_amount: u32,
     /// Modifier keys to hold while scrolling, e.g. "ctrl" to zoom.
     pub text: Option<String>,
+    /// The id of a window from computer_list_windows, to work in that window in the background.
+    /// Coordinates are then pixels of the latest screenshot of that window.
+    pub window: Option<NonZeroU32>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -137,6 +146,9 @@ pub struct ScrollArgs {
 pub struct TypeArgs {
     /// Text to type.
     pub text: String,
+    /// The id of a window from computer_list_windows, to work in that window in the background.
+    /// Coordinates are then pixels of the latest screenshot of that window.
+    pub window: Option<NonZeroU32>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -151,6 +163,9 @@ pub struct OpenAppArgs {
 pub struct KeyArgs {
     /// xdotool-style keys: "Return", "ctrl+s", "cmd+shift+t"; space-separate a sequence ("ctrl+a Delete").
     pub text: String,
+    /// The id of a window from computer_list_windows, to work in that window in the background.
+    /// Coordinates are then pixels of the latest screenshot of that window.
+    pub window: Option<NonZeroU32>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -178,6 +193,12 @@ pub struct ZoomArgs {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ScreenshotArgs {
+    /// The id of a window from computer_list_windows, to see only that window, even if others cover it.
+    pub window: Option<NonZeroU32>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct NoArgs {}
 
 // ---- server -----------------------------------------------------------------
@@ -188,13 +209,23 @@ fn ok() -> ToolResult {
     Ok(CallToolResult::success(vec![ContentBlock::text("OK")]))
 }
 
+/// The windows, from front to back. Their names are the apps' words, so they are
+/// quoted.
+fn describe_windows(windows: &[Window]) -> String {
+    let lines = windows.iter().enumerate().map(|(i, Window { id, app, title })| {
+        let front = if i == 0 { " (in front)" } else { "" };
+        format!("{id}: {app:?}, window {title:?}{front}")
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
 /// Add which window is in front, if it is known. Its names are quoted, as they
 /// are the app's words and not ours.
 fn with_front(text: String, window: Option<Window>) -> ContentBlock {
     ContentBlock::text(match window {
-        Some(Window { app, title }) if title.is_empty() || title == app => format!("{text} In front: {app:?}."),
-        Some(Window { app, title }) if app.is_empty() => format!("{text} In front: {title:?}."),
-        Some(Window { app, title }) => format!("{text} In front: {app:?}, window {title:?}."),
+        Some(Window { app, title, .. }) if title.is_empty() || title == app => format!("{text} In front: {app:?}."),
+        Some(Window { app, title, .. }) if app.is_empty() => format!("{text} In front: {title:?}."),
+        Some(Window { app, title, .. }) => format!("{text} In front: {app:?}, window {title:?}."),
         None => text,
     })
 }
@@ -210,8 +241,26 @@ impl ComputerUseServer {
         Self { computer }
     }
 
+    /// Do it in this window in the background, or if there is none, on the screen.
+    async fn perform_in(&self, window: Option<NonZeroU32>, action: Action) -> ToolResult {
+        let Some(window) = window else { return self.perform(action).await };
+        let action = match action {
+            Action::Screenshot(screenshot) => InWindowAction::Screenshot(screenshot),
+            Action::Click(click) => InWindowAction::Click(click),
+            Action::Scroll(scroll) => InWindowAction::Scroll(scroll),
+            Action::TypeText(typing) => InWindowAction::TypeText(typing),
+            Action::PressKeys(press) => InWindowAction::PressKeys(press),
+            _ => return failed("this tool doesn't work in a window in the background"),
+        };
+        self.perform(Action::InWindow(InWindow { window: window.get(), action: Some(action) })).await
+    }
+
     async fn perform(&self, action: Action) -> ToolResult {
         let is_screenshot = matches!(action, Action::Screenshot(_));
+        let window = match &action {
+            Action::InWindow(InWindow { window, .. }) => Some(*window),
+            _ => None,
+        };
         match self.computer.perform(action.into()).await.result {
             Some(Outcome::Done(Done { front_window: None })) => ok(),
             Some(Outcome::Done(Done { front_window })) => {
@@ -220,7 +269,10 @@ impl ComputerUseServer {
             Some(Outcome::Image(image)) => {
                 let mut content = vec![ContentBlock::image(STANDARD.encode(&image.data), image.mime_type)];
                 // Not for zoomed images: coordinates never refer to those.
-                if is_screenshot {
+                if let Some(window) = window {
+                    let (width, height) = (image.width, image.height);
+                    content.push(ContentBlock::text(format!("Window {window} is {width}x{height} pixels.")));
+                } else if is_screenshot {
                     let size = format!("Screenshot is {}x{} pixels.", image.width, image.height);
                     content.push(with_front(size, image.front_window));
                 }
@@ -233,6 +285,12 @@ impl ComputerUseServer {
                 };
                 Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
             }
+            Some(Outcome::Windows(Windows { windows })) => {
+                Ok(CallToolResult::success(vec![ContentBlock::text(match windows.is_empty() {
+                    true => "No windows are open.".to_string(),
+                    false => describe_windows(&windows),
+                })]))
+            }
             Some(Outcome::Error(e)) => failed(e.message),
             // No tool asks for it.
             Some(Outcome::Info(_)) => failed("the computer gave an answer that doesn't fit the action"),
@@ -242,7 +300,7 @@ impl ComputerUseServer {
 
     async fn click(&self, button: Button, count: u32, args: ClickArgs) -> ToolResult {
         let (at, modifiers) = (args.coordinate.map(point), args.text.unwrap_or_default());
-        self.perform(Action::Click(Click { button: button.into(), count, at, modifiers })).await
+        self.perform_in(args.window, Action::Click(Click { button: button.into(), count, at, modifiers })).await
     }
 }
 
@@ -259,8 +317,18 @@ impl ComputerUseServer {
         description = "Take a screenshot of the screen. All coordinates you send are pixels in this image. \
         Right after an action, it waits until the screen has reacted, so you can ask for both at once."
     )]
-    async fn screenshot(&self, Parameters(_): Parameters<NoArgs>) -> ToolResult {
-        self.perform(Action::Screenshot(Screenshot {})).await
+    async fn screenshot(&self, Parameters(args): Parameters<ScreenshotArgs>) -> ToolResult {
+        self.perform_in(args.window, Action::Screenshot(Screenshot {})).await
+    }
+
+    #[tool(
+        name = "computer_list_windows",
+        description = "List the open windows with their ids, front to back. With an id as window, \
+        the tools for screenshots, clicks, scrolling, typing and keys work in that window in the background: \
+        the user's pointer and keyboard focus stay where they are. macOS only."
+    )]
+    async fn list_windows(&self, Parameters(_): Parameters<NoArgs>) -> ToolResult {
+        self.perform(Action::ListWindows(ListWindows {})).await
     }
 
     #[tool(
@@ -343,8 +411,8 @@ impl ComputerUseServer {
             ScrollDir::Right => ScrollDirection::Right,
         };
         let (at, modifiers) = (args.coordinate.map(point), args.text.unwrap_or_default());
-        self.perform(Action::Scroll(Scroll { direction: direction.into(), amount: args.scroll_amount, at, modifiers }))
-            .await
+        let scroll = Scroll { direction: direction.into(), amount: args.scroll_amount, at, modifiers };
+        self.perform_in(args.window, Action::Scroll(scroll)).await
     }
 
     #[tool(
@@ -353,7 +421,7 @@ impl ComputerUseServer {
         The result says which window was in front."
     )]
     async fn type_text(&self, Parameters(args): Parameters<TypeArgs>) -> ToolResult {
-        self.perform(Action::TypeText(TypeText { text: args.text })).await
+        self.perform_in(args.window, Action::TypeText(TypeText { text: args.text })).await
     }
 
     #[tool(
@@ -362,7 +430,7 @@ impl ComputerUseServer {
         Space-separate several to press them in order. To enter words, use computer_type. On macOS, cmd/super is Command; on Windows it is the Windows key; on Linux it is Super."
     )]
     async fn key(&self, Parameters(args): Parameters<KeyArgs>) -> ToolResult {
-        self.perform(Action::PressKeys(PressKeys { keys: args.text })).await
+        self.perform_in(args.window, Action::PressKeys(PressKeys { keys: args.text })).await
     }
 
     #[tool(

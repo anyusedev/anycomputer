@@ -15,6 +15,7 @@ pub mod v1 {
     include!(concat!(env!("OUT_DIR"), "/anycomputer.v1.rs"));
 }
 
+use v1::in_window::Action as InWindowAction;
 use v1::perform_request::Action;
 use v1::perform_response::Result as Outcome;
 use v1::{Image, PerformRequest, PerformResponse, TypeText, Window};
@@ -38,6 +39,19 @@ impl From<Action> for PerformRequest {
 impl From<Outcome> for PerformResponse {
     fn from(result: Outcome) -> Self {
         Self { result: Some(result) }
+    }
+}
+
+/// The same action, not in a window.
+impl From<InWindowAction> for Action {
+    fn from(action: InWindowAction) -> Self {
+        match action {
+            InWindowAction::Screenshot(a) => Action::Screenshot(a),
+            InWindowAction::Click(a) => Action::Click(a),
+            InWindowAction::Scroll(a) => Action::Scroll(a),
+            InWindowAction::TypeText(a) => Action::TypeText(a),
+            InWindowAction::PressKeys(a) => Action::PressKeys(a),
+        }
     }
 }
 

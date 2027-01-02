@@ -25,7 +25,7 @@ use image::{ExtendedColorType, ImageEncoder, ImageResult, RgbaImage};
 use xcap::Monitor;
 
 use crate::Error;
-use crate::os::{Current, Os};
+use crate::os::{Current, OpenWindow, Os};
 
 /// Largest screenshot we send to the model, in pixels. Larger screens are
 /// downscaled to fit (keeping aspect ratio); smaller ones are sent as-is.
@@ -198,12 +198,15 @@ impl Screen {
 
     pub fn screenshot(&self) -> Result<Image, Error> {
         let (raw, map) = self.capture_raw()?;
-        let img = if (raw.width(), raw.height()) == (map.shot_width, map.shot_height) {
-            raw
-        } else {
-            imageops::resize(&raw, map.shot_width, map.shot_height, FilterType::Triangle)
-        };
-        encode(&img)
+        shrink(raw, &map)
+    }
+
+    /// A picture of one window, and how its coordinates map onto the screen.
+    pub fn window_picture(&self, window: &OpenWindow) -> Result<(Image, ScreenMap), Error> {
+        Current::check_capture()?;
+        let raw = Current::capture_window(window)?;
+        let map = ScreenMap::new(window.origin, window.size, raw.dimensions(), self.bounds);
+        Ok((shrink(raw, &map)?, map))
     }
 
     /// Full-resolution crop of a screenshot-space region, scaled to fit the
@@ -216,6 +219,13 @@ impl Screen {
         let img = if (tw, th) == (w, h) { crop } else { imageops::resize(&crop, tw, th, FilterType::Lanczos3) };
         encode(&img)
     }
+}
+
+fn shrink(raw: RgbaImage, map: &ScreenMap) -> Result<Image, Error> {
+    if raw.dimensions() == (map.shot_width, map.shot_height) {
+        return encode(&raw);
+    }
+    encode(&imageops::resize(&raw, map.shot_width, map.shot_height, FilterType::Triangle))
 }
 
 /// Largest encoded image. Claude Desktop refuses tool results over 1 MB, and the

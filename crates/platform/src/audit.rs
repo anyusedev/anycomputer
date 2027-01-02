@@ -1,7 +1,7 @@
 //! How actions appear in the audit log.
 
 use anycomputer_protocol::v1::perform_request::Action;
-use anycomputer_protocol::v1::{Button, Point, Region};
+use anycomputer_protocol::v1::{Button, InWindow, Point, Region};
 use enigo::Key;
 
 use crate::{Error, keys};
@@ -30,6 +30,11 @@ pub fn name(action: &Action) -> &'static str {
         Action::GetCursorPosition(_) => "cursor_position",
         Action::GetInfo(_) => "info",
         Action::OpenApp(_) => "open_app",
+        Action::ListWindows(_) => "list_windows",
+        Action::InWindow(InWindow { action, .. }) => match action {
+            Some(action) => name(&action.clone().into()),
+            None => "unknown",
+        },
     }
 }
 
@@ -37,7 +42,9 @@ pub fn name(action: &Action) -> &'static str {
 /// it may be private.
 pub fn detail(action: &Action) -> String {
     match action {
-        Action::Screenshot(_) | Action::GetCursorPosition(_) | Action::GetInfo(_) => String::new(),
+        Action::Screenshot(_) | Action::GetCursorPosition(_) | Action::GetInfo(_) | Action::ListWindows(_) => {
+            String::new()
+        }
         Action::Zoom(zoom) => match zoom.region {
             Some(Region { left, top, right, bottom }) => format!("{:?}", [left, top, right, bottom]),
             None => String::new(),
@@ -54,6 +61,10 @@ pub fn detail(action: &Action) -> String {
         Action::TypeText(typing) => format!("{} chars", typing.text.chars().count()),
         Action::PressKeys(press) => private_keys(&press.keys),
         Action::OpenApp(open) => open.name.chars().take(100).collect(),
+        Action::InWindow(InWindow { window, action }) => {
+            let detail = action.as_ref().map(|action| detail(&action.clone().into())).unwrap_or_default();
+            format!("{detail} in window {window}, in the background").trim_start().into()
+        }
         Action::HoldKeys(hold) => format!("{} for {}s", private_keys(&hold.keys), hold.seconds),
     }
 }

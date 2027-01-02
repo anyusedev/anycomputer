@@ -14,7 +14,7 @@ use tokio::sync::oneshot;
 
 use crate::Error;
 use crate::keys::Chord;
-use crate::os::{Current, Os};
+use crate::os::{Current, OpenWindow, Os};
 
 type Job = Box<dyn FnOnce(&mut Enigo, &Stop) -> Result<(), Error> + Send>;
 type Reply = oneshot::Sender<Result<(), Error>>;
@@ -252,6 +252,54 @@ impl Input {
         .await
     }
 
+    pub async fn click_in(
+        &self,
+        window: OpenWindow,
+        at: (i32, i32),
+        button: enigo::Button,
+        count: u32,
+        modifiers: Vec<Key>,
+    ) -> Result<(), Error> {
+        self.run(move |_, _| Current::click_in(&window, at, button, count, &resolve(&modifiers)?)).await
+    }
+
+    pub async fn scroll_in(
+        &self,
+        window: OpenWindow,
+        at: (i32, i32),
+        amount: i32,
+        axis: Axis,
+        modifiers: Vec<Key>,
+    ) -> Result<(), Error> {
+        self.run(move |_, _| Current::scroll_in(&window, at, amount, axis, &resolve(&modifiers)?)).await
+    }
+
+    pub async fn type_in(&self, window: OpenWindow, text: String) -> Result<(), Error> {
+        self.run(move |_, stop| {
+            for c in text.replace("\r\n", "\n").replace('\r', "\n").chars() {
+                match c {
+                    '\n' => Current::press_in(&window, &[Key::Return])?,
+                    '\t' => Current::press_in(&window, &[Key::Tab])?,
+                    c => Current::type_in(&window, c)?,
+                }
+                stop.sleep(BACKGROUND_KEY_PAUSE)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn press_in(&self, window: OpenWindow, chords: Vec<Chord>) -> Result<(), Error> {
+        self.run(move |_, stop| {
+            for chord in chords {
+                Current::press_in(&window, &resolve(&chord.keys)?)?;
+                stop.sleep(BACKGROUND_KEY_PAUSE)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn hold_chord(&self, chord: Chord, duration: Duration) -> Result<(), Error> {
         self.run(move |e, stop| with_held(e, &chord.keys, |_| stop.sleep(duration))).await
     }
@@ -273,6 +321,9 @@ fn resolve(keys: &[Key]) -> Result<Vec<Key>, Error> {
     }
     Ok(out)
 }
+
+/// Pause between keys sent to one window, so that the app keeps up.
+const BACKGROUND_KEY_PAUSE: Duration = Duration::from_millis(8);
 
 /// Pause after each chunk of text.
 const TYPE_PAUSE: Duration = Duration::from_millis(10);

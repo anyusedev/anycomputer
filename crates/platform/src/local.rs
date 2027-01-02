@@ -1,23 +1,27 @@
 //! The computer this process runs on.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use anycomputer_protocol::v1::in_window::Action as InWindowAction;
 use anycomputer_protocol::v1::perform_request::Action;
 use anycomputer_protocol::v1::perform_response::Result as Outcome;
 use anycomputer_protocol::v1::{
-    Button, CursorPosition, Done, HoldKeys, Image, Info, LeftDrag, LeftMouseDown, LeftMouseUp, MouseMove, OpenApp,
-    PerformRequest, PerformResponse, Point, PressKeys, Region, ScrollDirection, TypeText, Window, Zoom,
+    Button, CursorPosition, Done, HoldKeys, Image, InWindow, Info, LeftDrag, LeftMouseDown, LeftMouseUp, MouseMove,
+    OpenApp, PerformRequest, PerformResponse, Point, PressKeys, Region, ScrollDirection, TypeText, Window, Windows,
+    Zoom,
 };
 use anycomputer_protocol::{ACTIONS, Computer};
 use enigo::{Axis, Direction, Key};
+use image::RgbaImage;
 use tokio::sync::Mutex;
 
 use crate::controller::{self, Controller};
 use crate::input::Input;
 use crate::keys;
-use crate::os::{Current, Os};
-use crate::screen::{DisplaySelector, Screen, ScreenshotBounds};
+use crate::os::{Current, OpenWindow, Os};
+use crate::screen::{DisplaySelector, Screen, ScreenMap, ScreenshotBounds};
 use crate::{Error, apps, audit};
 
 const MAX_CLICKS: u32 = 3;
@@ -58,6 +62,8 @@ pub struct LocalComputer {
     guard: Option<Arc<dyn ActionGuard>>,
     /// Held while an action runs, so that two of them never mix.
     turn: Mutex<()>,
+    /// How the pixels of the latest picture of each window map onto the screen.
+    pictures: std::sync::Mutex<HashMap<u32, ScreenMap>>,
     /// When the last action that the screen may react to ended.
     last_input: std::sync::Mutex<Option<Instant>>,
 }
@@ -79,6 +85,7 @@ impl LocalComputer {
             controller,
             guard,
             turn: Mutex::new(()),
+            pictures: Default::default(),
             last_input: Default::default(),
         }
     }
@@ -162,11 +169,62 @@ impl LocalComputer {
     /// action and a screenshot together, and apps take a moment to react:
     /// without this, the agent sees the old screen and thinks that the action
     /// did nothing. Agents that look at each result first never wait here.
-    async fn settle(&self) {
+    async fn settle(&self, glimpse: impl Fn() -> Option<RgbaImage>) {
         let input = *self.last_input.lock().unwrap();
         if let Some(input) = input {
-            settled(input, || self.screen.glimpse()).await;
+            settled(input, glimpse).await;
         }
+    }
+
+    /// Work in one window, without the pointer and the keyboard focus that the
+    /// person at the computer uses.
+    async fn in_window(&self, id: u32, action: Action) -> Result<Outcome, Error> {
+        let window = Current::windows()?.into_iter().find(|window| window.id == id);
+        let window = window.ok_or_else(|| {
+            Error::InvalidArgument(format!("there is no window {id} that agents can use; list the windows again"))
+        })?;
+        match action {
+            Action::Screenshot(_) => {
+                self.settle(|| Current::capture_window(&window).ok()).await;
+                let (image, map) = self.screen.window_picture(&window)?;
+                self.pictures.lock().unwrap().insert(id, map);
+                return Ok(Outcome::Image(image));
+            }
+            Action::Click(click) => {
+                let button = mouse_button(click.button())?;
+                let modifiers = parse_modifiers(&click.modifiers)?;
+                let at = self.point_in(&window, click.at)?;
+                self.input.click_in(window, at, button, click.count, modifiers).await?;
+            }
+            Action::Scroll(scroll) => {
+                let (amount, axis) = wheel(scroll.direction(), scroll.amount)?;
+                let modifiers = parse_modifiers(&scroll.modifiers)?;
+                let at = self.point_in(&window, scroll.at)?;
+                self.input.scroll_in(window, at, amount, axis, modifiers).await?;
+            }
+            Action::TypeText(TypeText { text }) => self.input.type_in(window, text).await?,
+            Action::PressKeys(PressKeys { keys }) => {
+                self.input.press_in(window, keys::parse_sequence(&keys)?).await?;
+            }
+            _ => return Err(Error::Unsupported("action in a window")),
+        }
+        Ok(Outcome::Done(Done::default()))
+    }
+
+    /// Where a pixel of the latest picture of a window is now.
+    fn point_in(&self, window: &OpenWindow, at: Option<Point>) -> Result<(i32, i32), Error> {
+        let Point { x, y } = at.ok_or_else(|| missing("coordinate"))?;
+        let map = self.pictures.lock().unwrap().get(&window.id).copied();
+        let why = match map {
+            Some(map) if (map.logical_width, map.logical_height) == window.size => {
+                // It may have moved since.
+                let (origin_x, origin_y) = window.origin;
+                return ScreenMap { origin_x, origin_y, ..map }.to_logical(x, y);
+            }
+            Some(_) => "the window has another size now",
+            None => "coordinates in a window are pixels of a screenshot of it, and there is none yet",
+        };
+        Err(Error::Refused(format!("{why}; take a screenshot of that window first")))
     }
 
     /// Carry out an action that the controller has admitted.
@@ -174,16 +232,28 @@ impl LocalComputer {
         Current::check_desktop()?;
         match check(action)? {
             Action::Screenshot(_) => {
-                self.settle().await;
+                self.settle(|| self.screen.glimpse()).await;
                 let image = self.screen.screenshot()?;
                 return Ok(Outcome::Image(Image { front_window: front_window(), ..image }));
             }
             Action::Zoom(Zoom { region }) => {
                 let Region { left, top, right, bottom } = region.ok_or_else(|| missing("region"))?;
-                self.settle().await;
+                self.settle(|| self.screen.glimpse()).await;
                 return Ok(Outcome::Image(self.screen.zoom([left, top, right, bottom])?));
             }
             Action::GetInfo(_) => return Ok(info()),
+            Action::ListWindows(_) => {
+                let windows = Current::windows()?.into_iter().map(|OpenWindow { id, app, title, .. }| Window {
+                    id,
+                    app: one_line(&app),
+                    title: one_line(&title),
+                });
+                return Ok(Outcome::Windows(Windows { windows: windows.collect() }));
+            }
+            Action::InWindow(InWindow { window, action }) => {
+                let action = check(action.map(Action::from))?;
+                return self.in_window(window, action).await;
+            }
             Action::OpenApp(OpenApp { name }) => return self.open_app(name).await,
             Action::GetCursorPosition(_) => {
                 let (x, y) = self.input.location().await?;
@@ -260,7 +330,11 @@ impl LocalComputer {
                 return Err(e);
             }
         };
-        let pointer = self.input.location().await.ok();
+        // Moving the mouse is no reason to stop an agent that doesn't use it.
+        let pointer = match &action {
+            Some(Action::InWindow(_) | Action::ListWindows(_)) => None,
+            _ => self.input.location().await.ok(),
+        };
         if let Err(e) = self.controller.admit(pointer) {
             self.controller.record(name, detail, controller::Outcome::Blocked(e.to_string()));
             return Err(e);
@@ -337,13 +411,17 @@ async fn settled<T: PartialEq>(input: Instant, glimpse: impl Fn() -> Option<T>) 
 /// Whether apps may react to the action.
 fn is_input(action: &Action) -> bool {
     moves_pointer(action)
-        || matches!(action, Action::TypeText(_) | Action::PressKeys(_) | Action::HoldKeys(_) | Action::OpenApp(_))
+        || match action {
+            Action::TypeText(_) | Action::PressKeys(_) | Action::HoldKeys(_) | Action::OpenApp(_) => true,
+            Action::InWindow(InWindow { action, .. }) => !matches!(action, None | Some(InWindowAction::Screenshot(_))),
+            _ => false,
+        }
 }
 
 /// The window in front, with its names fit for one line of text.
 fn front_window() -> Option<Window> {
-    let Window { app, title } = Current::front_window()?;
-    let window = Window { app: one_line(&app), title: one_line(&title) };
+    let Window { app, title, id } = Current::front_window()?;
+    let window = Window { app: one_line(&app), title: one_line(&title), id };
     (window != Window::default()).then_some(window)
 }
 
@@ -371,7 +449,9 @@ fn moves_pointer(action: &Action) -> bool {
         | Action::HoldKeys(_)
         | Action::GetCursorPosition(_)
         | Action::GetInfo(_)
-        | Action::OpenApp(_) => false,
+        | Action::OpenApp(_)
+        | Action::ListWindows(_)
+        | Action::InWindow(_) => false,
     }
 }
 
