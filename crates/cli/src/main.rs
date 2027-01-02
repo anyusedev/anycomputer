@@ -1,11 +1,14 @@
 //! Headless server: `anycomputer stdio` for local MCP clients that
 //! launch servers as subprocesses (Claude Code, Codex, Claude Desktop), or
 //! `anycomputer http` for clients that connect over Streamable HTTP.
-//! `anycomputer update` replaces the executable with the latest release.
+//! `anycomputer update` replaces the executable with the latest release, unless
+//! it is the one inside the app, which the app updates.
 //! `anycomputer extension` is for the extension for Claude Desktop.
 
 mod extension;
 mod update;
+#[cfg(any(windows, test))]
+mod windows_path;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -56,6 +59,10 @@ enum Command {
     /// Run the installed app's executable over stdin/stdout, for Claude Desktop's extension.
     #[command(hide = true)]
     Extension,
+    /// Put this executable's folder on the PATH, or take it off. For the installer.
+    #[cfg(windows)]
+    #[command(hide = true)]
+    WindowsPath { action: windows_path::Action },
 }
 
 enum Transport {
@@ -120,6 +127,8 @@ async fn stop_signal() {
 async fn serve(cli: Cli) -> anyhow::Result<()> {
     let transport = match cli.command.unwrap_or(Command::Stdio) {
         Command::Update => return update::run().await,
+        #[cfg(windows)]
+        Command::WindowsPath { action } => return windows_path::run(action),
         // The extension gets here only if the app couldn't take over.
         Command::Stdio | Command::Extension => Transport::Stdio,
         Command::Http { port, token } => Transport::Http { port, token },
