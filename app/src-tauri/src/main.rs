@@ -144,6 +144,7 @@ async fn open_apps() -> Result<Vec<OpenApp>, String> {
 
 #[tauri::command]
 fn start_job(job: NewJob, state: State<'_, AppState>) -> Result<(), String> {
+    state.controller.forget_pointer();
     state.controller.limits().start(job).map(|_| ())
 }
 
@@ -159,6 +160,7 @@ fn remove_limits(state: State<'_, AppState>) {
 
 #[tauri::command]
 fn approve(refusal: u64, change: Change, state: State<'_, AppState>) -> Result<(), String> {
+    state.controller.forget_pointer();
     state.controller.limits().approve(refusal, change)
 }
 

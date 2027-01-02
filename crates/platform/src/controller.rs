@@ -188,8 +188,9 @@ impl Controller {
         *self.expected_pointer.lock().unwrap() = Some(pos);
     }
 
-    /// Accept wherever the pointer is when the next action starts.
-    pub(crate) fn forget_pointer(&self) {
+    /// Accept wherever the pointer is when the next action starts, such as after
+    /// the person clicked something that lets the agent go on.
+    pub fn forget_pointer(&self) {
         *self.expected_pointer.lock().unwrap() = None;
     }
 

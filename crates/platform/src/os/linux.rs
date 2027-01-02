@@ -111,12 +111,15 @@ impl Desktop {
         let input = shape(SK::INPUT)?;
         let visible = if attributes.class == WindowClass::INPUT_ONLY { vec![] } else { shape(SK::BOUNDING)? };
         // The window manager puts the windows of apps into frames of its own.
-        let client = self.client(window)?.unwrap_or(window);
+        let client = self.client(window)?;
+        // Others are menus, or not for people at all, so their titles say nothing.
+        let title = client.map_or(Ok(String::new()), |client| self.title(client))?;
+        let client = client.unwrap_or(window);
         let pid = self.pid(client)?;
         Ok(Some(Window {
             id: client.into(),
             app: pid.and_then(app),
-            title: self.title(client)?,
+            title,
             own: pid == Some(std::process::id()),
             see_through: pid == Some(std::process::id()) && input.is_empty(),
             input,
