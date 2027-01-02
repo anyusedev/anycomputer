@@ -359,8 +359,10 @@ otherwise, and to have:
 - Xcode, signed in to the Apple Developer account as its account holder. Xcode
   creates the Developer ID certificate the first time, and Apple keeps it.
 - The update key in `~/.anycomputer-release/anycomputer-update.key`, and its
-  password in the login keychain under `anycomputer-update-key`. Its public half
-  is `scripts/update-key.pub`, which goes into every build.
+  password in the login keychain under `anycomputer-update-key`, with no program
+  allowed to read it. So macOS asks during each release. Answer **Allow**, not
+  **Always Allow**, or any program on that Mac could sign updates from then on.
+  The key's public half is `scripts/update-key.pub`, which goes into every build.
 - `gh`, signed in to an account that can write to this repository, `jq`,
   `minisign` and Node.js.
 
