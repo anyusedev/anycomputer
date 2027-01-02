@@ -259,7 +259,9 @@ jobs:
       - name: Check that the app starts and serves MCP
         run: |
           target/release/anycomputer-app.exe > app.log 2>&1 &
-          trap 'kill $!; cat app.log' EXIT
+          # Not `kill`: that leaves processes of its WebView2 behind for about a
+          # minute, and the app can't start again until they are gone.
+          trap 'taskkill //f //im anycomputer-app.exe; cat app.log' EXIT
           token_file="$APPDATA/dev.anyuse.anycomputer/token"
           for _ in $(seq 30); do
             [ -s "$token_file" ] && curl -s -o /dev/null http://127.0.0.1:8765/mcp && break
@@ -273,6 +275,7 @@ jobs:
           # E.g. "could not register the pause hotkey".
           if grep "could not" app.log; then exit 1; fi
       - name: Check that the binary starts the app and passes calls on
+        timeout-minutes: 10
         run: |
           ANYCOMPUTER_APP="$(cygpath -w "$PWD/target/release/anycomputer-app.exe")" \
             cargo test -p anycomputer-cli --test windows_desktop -- --ignored stdio_goes_through_the_app
