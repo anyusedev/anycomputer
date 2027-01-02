@@ -181,7 +181,8 @@ jobs:
         run: |
           # As people open it, so that it doesn't get the permissions of this job.
           open -n --stdout "$PWD/opened.log" --stderr "$PWD/opened.log" anycomputer.app
-          trap 'pkill -x anycomputer-app; cat opened.log' EXIT
+          # The next step needs the port, so wait until it has quit.
+          trap 'pkill -x anycomputer-app; for _ in $(seq 10); do pgrep -x anycomputer-app > /dev/null || break; sleep 1; done; cat opened.log' EXIT
           wait_for() {
             for _ in $(seq 20); do
               if grep "$1" opened.log; then return; fi
