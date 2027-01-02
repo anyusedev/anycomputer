@@ -82,7 +82,10 @@ downscaled screenshots → full resolution. Failures come back as tool errors
   **Ctrl+Shift+Esc** (Linux). The hotkey only pauses; resuming is a
   deliberate click.
 - **Human takeover**: if the pointer moves between agent actions (you
-  grabbed the mouse), control pauses until you resume.
+  grabbed the mouse), control pauses until you resume. The
+  [extension for Claude Desktop](#claude-desktop) has this off by default.
+- **Cancelling stops an action halfway**: when the MCP client cancels a call,
+  it ends within about a second, and held keys and buttons are let go.
 - **Agents can't operate the app itself**: clicks, drags and scrolls on its
   window are refused, and so is typing while it has focus. Otherwise an agent
   could click Resume or reveal the token. While paused, every action
@@ -253,13 +256,19 @@ it, for macOS and Windows, so the app isn't needed.
   starts the server as a program of its own, so allow **anycomputer**, not
   Claude. After allowing it to record the screen, restart Claude Desktop. If
   you also have the app, macOS lists the two separately.
+- **To stop Claude**, stop its reply. If an action still goes on, turn off the
+  extension: we haven't checked that Claude Desktop cancels a running action.
+  As with the other clients that use stdio, there is no frame around the
+  screen, pause button or log.
 - **Moving the mouse doesn't pause control**, unlike elsewhere, because you
   move it to approve what Claude does. If you let Claude use the tools without
   asking, turn off **Keep going when you move the mouse** in the extension's
-  settings. Moving the mouse then stops Claude until you turn the extension off
-  and on again.
-- As with the other clients that use stdio, there is no frame around the
-  screen, pause button or log. Stop Claude's reply to stop it.
+  settings. Once Claude has used the mouse, it then checks before each action
+  whether you moved it. If so, it refuses to go on until you turn the extension
+  off and on again.
+- **Claude can click in Claude Desktop too**, including on its settings and
+  approval buttons, as far as Claude Desktop lets it. Keep that in mind before
+  you allow clicks without asking.
 
 ### Other agents
 

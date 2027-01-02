@@ -4,7 +4,7 @@
   "display_name": "anycomputer",
   "version": "set by scripts/package-mcpb.sh",
   "description": "Let Claude see this computer's screen and use its mouse and keyboard.",
-  "long_description": "Claude can take screenshots of this computer, and use its mouse and keyboard in any app.\n\n**On a Mac**, it needs two permissions. The first time Claude takes a screenshot or clicks, macOS asks for them on behalf of **anycomputer**: allow it in System Settings > Privacy & Security. After allowing it to record the screen, restart Claude Desktop.\n\n**Claude shares the mouse with you.** Turn off *Keep going when you move the mouse* to have it stop as soon as you take over. To stop it at any other time, stop its reply, or turn off this extension.",
+  "long_description": "Claude can take screenshots of this computer, and use its mouse and keyboard in any app.\n\n**To stop Claude**, stop its reply. If something still goes on, turn off this extension. Moving the mouse doesn't stop it, unless you turn off *Keep going when you move the mouse*. Nothing on the screen shows that Claude is in control: the frame, the pause button and the log are only in the anycomputer app.\n\n**On a Mac**, it needs macOS 15 or later and two permissions. The first time Claude takes a screenshot or clicks, macOS asks for them on behalf of **anycomputer**: allow it in System Settings > Privacy & Security. After allowing it to record the screen, restart Claude Desktop.",
   "author": { "name": "anyusedev", "url": "https://github.com/anyusedev" },
   "repository": { "type": "git", "url": "https://github.com/anyusedev/anycomputer" },
   "documentation": "https://github.com/anyusedev/anycomputer#claude-desktop",
@@ -29,7 +29,7 @@
     "ignore_takeover": {
       "type": "boolean",
       "title": "Keep going when you move the mouse",
-      "description": "You move the mouse to approve what Claude does. If this is off, that also stops Claude, until you turn this extension off and on again. Only turn it off if Claude may always use these tools without asking.",
+      "description": "You move the mouse to approve what Claude does, so that doesn't stop it. Turn this off only if Claude may use these tools without asking. Once Claude has used the mouse, it then checks before each action whether you moved it, and if so refuses to go on until you turn this extension off and on again.",
       "default": true
     }
   },

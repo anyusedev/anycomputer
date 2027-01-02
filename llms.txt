@@ -11,7 +11,7 @@ To connect an agent, pick one:
 When using the tools:
 
 - Take a `computer_screenshot` first. All coordinates are pixels in the latest screenshot.
-- Control pauses when the person moves the pointer or pauses it. Every action is then refused, so stop and ask them instead of retrying. They resume in the app; the headless server has no resume, so it has to be restarted.
+- Control pauses when the person moves the pointer or pauses it. Every action is then refused, so stop and ask them instead of retrying. They resume in the app; the headless server has no resume, so it has to be restarted. In the Claude Desktop extension, moving the pointer doesn't pause control by default.
 - The server listens on loopback only. Never bind it to a public interface.
 
 ## Docs

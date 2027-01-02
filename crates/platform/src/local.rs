@@ -201,13 +201,31 @@ impl LocalComputer {
             self.controller.record(name, detail, controller::Outcome::Blocked(e.to_string()));
             return Err(e);
         }
+        let mut cancelled = Cancelled { controller: &self.controller, name, detail: Some(detail) };
         let result = self.run(action).await;
         let outcome = match &result {
             Ok(_) => controller::Outcome::Ok,
             Err(e) => controller::Outcome::Failed(e.to_string()),
         };
-        self.controller.record(name, detail, outcome);
+        self.controller.record(name, cancelled.detail.take().unwrap_or_default(), outcome);
         result
+    }
+}
+
+/// Records an action that is dropped halfway, unless its detail was taken.
+struct Cancelled<'a> {
+    controller: &'a Controller,
+    name: &'static str,
+    detail: Option<String>,
+}
+
+impl Drop for Cancelled<'_> {
+    fn drop(&mut self) {
+        if let Some(detail) = self.detail.take() {
+            // It may have left the pointer anywhere, which is not a takeover.
+            self.controller.forget_pointer();
+            self.controller.record(self.name, detail, controller::Outcome::Failed("cancelled".into()));
+        }
     }
 }
 
