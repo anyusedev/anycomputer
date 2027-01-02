@@ -58,11 +58,15 @@ pub fn detail(action: &Action) -> String {
     }
 }
 
-/// Why an action failed. Only the agent is told which key was wrong, as that
-/// may be text that it meant to type.
+/// Why an action failed or was blocked, for a person: agents are told what to ask
+/// them for instead. Only the agent is told which key was wrong, as that may be
+/// text that it meant to type.
 pub fn failure(error: &Error) -> String {
     match error {
         Error::InvalidArgument(_) => "something in the action is missing or wrong".into(),
+        Error::Paused => "agents were paused".into(),
+        Error::Takeover => "you had moved the mouse".into(),
+        Error::Refused(why) => why.clone(),
         error => error.to_string(),
     }
 }
@@ -151,6 +155,14 @@ mod tests {
         let error = keys::parse_sequence("hunter2").unwrap_err();
         assert!(error.to_string().contains("hunter2"), "the agent is told");
         assert!(!failure(&error).contains("hunter2"));
-        assert_eq!(failure(&Error::Refused("why".into())), "refused: why");
+        assert_eq!(failure(&Error::Refused("why".into())), "why");
+    }
+
+    #[test]
+    fn does_not_tell_a_person_to_ask_the_user() {
+        for error in [Error::Paused, Error::Takeover] {
+            assert!(error.to_string().contains("ask them"));
+            assert!(!failure(&error).contains("ask"), "{}", failure(&error));
+        }
     }
 }

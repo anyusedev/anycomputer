@@ -112,6 +112,12 @@ pub(crate) trait Os {
         Ok(())
     }
 
+    /// How long ago someone last pressed a key on a keyboard, not counting what
+    /// this or another program types. `None` if the system doesn't tell.
+    fn since_typing() -> Option<Duration> {
+        None
+    }
+
     /// Fail if the system would drop keyboard input right now.
     fn check_keyboard_target() -> Result<(), Error> {
         Ok(())

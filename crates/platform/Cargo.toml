@@ -16,6 +16,9 @@ tokio.workspace = true
 tracing.workspace = true
 xcap.workspace = true
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13"
 

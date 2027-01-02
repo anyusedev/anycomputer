@@ -381,6 +381,10 @@ fn types_text(probe: &Probe) {
     // Every kind of line break is one.
     probe.focus();
     agent.call("computer_type", json!({"text": "one\r\ntwo\rthree"}));
+    // Actions wait while a person types, which this was not.
+    let started = Instant::now();
+    agent.call("computer_key", json!({"text": "shift"}));
+    assert!(started.elapsed() < Duration::from_millis(1500), "it took its own keys for a person's");
     expect_text(probe, "one\ntwo\nthree");
 }
 
@@ -762,12 +766,23 @@ fn app_drives_the_desktop(probe: &Probe) {
 
     let data = AppData::new();
     std::fs::create_dir_all(data.settings.parent().unwrap()).unwrap();
+    let auth_headers = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_anycomputer"));
+        command.arg("auth-headers").env("XDG_DATA_HOME", &data.folder).output().unwrap()
+    };
+    let output = auth_headers();
+    assert!(!output.status.success() && output.stdout.is_empty(), "{output:?}");
+    assert!(!app_answers(), "asking for the headers started the app");
     let start = |settings: &str| {
         std::fs::write(&data.settings, settings).unwrap();
         let server = Command::new(&app).env("XDG_DATA_HOME", &data.folder).stdin(Stdio::null()).spawn().unwrap();
         wait_for(Duration::from_secs(30), || app_answers().then_some(())).expect("the app to start its server");
-        let token = std::fs::read_to_string(data.folder.join("dev.anyuse.anycomputer/token")).unwrap();
-        Agent::new(probe, Client::http(APP_PORT, token.trim(), server))
+        // What tools that connect over HTTP run to get the token.
+        let output = auth_headers();
+        assert!(output.status.success(), "{output:?}");
+        let headers: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let token = headers["Authorization"].as_str().unwrap().strip_prefix("Bearer ").unwrap();
+        Agent::new(probe, Client::http(APP_PORT, token, server))
     };
     // Moving the mouse doesn't pause it, as someone may have set in the window.
     let mut agent = start(r#"{"pause_on_mouse_move": false}"#);

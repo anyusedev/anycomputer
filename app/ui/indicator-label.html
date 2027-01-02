@@ -1,14 +1,16 @@
 <!doctype html>
-<html><head><meta charset="utf-8"><title>Agent in control</title>
+<html lang="en"><head><meta charset="utf-8"><title>Agent in control</title>
 <style>
   html,body{margin:0;height:100%;overflow:hidden;background:#f472b6;cursor:default;user-select:none}
-  body{display:flex;align-items:center;justify-content:center;gap:6px;
-       font:600 12px -apple-system,BlinkMacSystemFont,"Segoe UI",Ubuntu,sans-serif;color:#1f2937}
-  .dot{width:7px;height:7px;border-radius:50%;background:#1f2937;animation:pulse 1.2s ease-in-out infinite}
+  body{display:flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap;
+       font:600 12px -apple-system,BlinkMacSystemFont,"Segoe UI",Ubuntu,sans-serif;color:#10281f}
+  .dot{width:7px;height:7px;border-radius:50%;background:#10281f;animation:pulse 1.2s ease-in-out infinite}
   @keyframes pulse{50%{opacity:.25}}
-  kbd{font:inherit;font-weight:700}
+  @media(prefers-reduced-motion:reduce){.dot{animation:none}}
+  .paused,.paused body{background:#ffd774}
+  .paused .dot{width:8px;height:10px;border:solid #10281f;border-width:0 3px;border-radius:0;background:none;animation:none}
 </style>
 </head><body>
-  <span class="dot"></span><span>Agent in control · <kbd id="hotkey">Ctrl+Shift+Esc</kbd> to pause</span>
+  <span class="dot"></span><span id="text"></span>
   <script src="indicator-label.js"></script>
 </body></html>

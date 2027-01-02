@@ -12,6 +12,7 @@ use anycomputer_protocol::v1::{
 use anycomputer_protocol::{ACTIONS, Computer};
 use enigo::{Axis, Direction, Key};
 use tokio::sync::Mutex;
+use tokio::time::Instant;
 
 use crate::controller::{self, Controller};
 use crate::input::Input;
@@ -23,6 +24,11 @@ use crate::{Error, apps, audit};
 const MAX_CLICKS: u32 = 3;
 const MAX_SCROLL: u32 = 50;
 const MAX_HOLD_SECS: f64 = 10.0;
+/// How long the person must not have typed before an agent uses the mouse or the
+/// keyboard, which would mix with what they type, or send it elsewhere.
+const TYPING_ENDS: Duration = Duration::from_secs(2);
+/// How long an action waits for that.
+const WAIT_FOR_TYPING: Duration = Duration::from_secs(30);
 
 /// How long an app gets to start reacting to input before a picture is taken.
 const REACTION: Duration = Duration::from_millis(400);
@@ -256,13 +262,17 @@ impl LocalComputer {
         let _running = match self.controller.begin() {
             Ok(running) => running,
             Err(e) => {
-                self.controller.record(name, detail, controller::Outcome::Blocked(e.to_string()));
+                self.controller.record(name, detail, controller::Outcome::Blocked(audit::failure(&e)));
                 return Err(e);
             }
         };
+        let uses_input =
+            !matches!(action, None | Some(Action::Screenshot(_) | Action::Zoom(_) | Action::GetCursorPosition(_)));
+        let quiet = !uses_input || typing_ended(Current::since_typing, || self.controller.is_paused()).await;
         let pointer = self.input.location().await.ok();
-        if let Err(e) = self.controller.admit(pointer) {
-            self.controller.record(name, detail, controller::Outcome::Blocked(e.to_string()));
+        let admitted = self.controller.admit(pointer);
+        if let Err(e) = admitted.and_then(|()| if quiet { Ok(()) } else { Err(Error::Refused(TYPING.into())) }) {
+            self.controller.record(name, detail, controller::Outcome::Blocked(audit::failure(&e)));
             return Err(e);
         }
         let moves_pointer = action.as_ref().is_some_and(moves_pointer);
@@ -280,6 +290,21 @@ impl LocalComputer {
         self.controller.record(name, cancelled.detail.take().unwrap_or_default(), outcome);
         result
     }
+}
+
+const TYPING: &str = "the user is typing; wait a moment, take a new screenshot, and then try again";
+
+/// Wait until the person has stopped typing, or control is paused. Returns
+/// whether that happened in time.
+async fn typing_ended(since_typing: impl Fn() -> Option<Duration>, paused: impl Fn() -> bool) -> bool {
+    let started = Instant::now();
+    while since_typing().is_some_and(|since| since < TYPING_ENDS) && !paused() {
+        if started.elapsed() >= WAIT_FOR_TYPING {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    true
 }
 
 /// Records an action that is dropped halfway, unless its detail was taken.
@@ -434,6 +459,25 @@ mod tests {
     use anycomputer_protocol::v1::{Click, GetInfo, Scroll};
 
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn waits_for_the_person_to_stop_typing() {
+        let start = Instant::now();
+        // They type for five seconds.
+        let since_typing = || Some(start.elapsed().saturating_sub(Duration::from_secs(5)));
+        assert!(typing_ended(since_typing, || false).await);
+        assert!((7.0..7.5).contains(&start.elapsed().as_secs_f64()), "{:?}", start.elapsed());
+
+        let start = Instant::now();
+        assert!(!typing_ended(|| Some(Duration::ZERO), || false).await, "it went on while they typed");
+        assert!(start.elapsed() >= WAIT_FOR_TYPING);
+
+        // Nothing to wait for.
+        let start = Instant::now();
+        assert!(typing_ended(|| Some(Duration::ZERO), || true).await);
+        assert!(typing_ended(|| None, || false).await);
+        assert_eq!(start.elapsed(), Duration::ZERO);
+    }
 
     #[test]
     fn checks_limits() {

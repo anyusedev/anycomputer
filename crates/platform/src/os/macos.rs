@@ -90,6 +90,14 @@ impl Os for MacOs {
         front_window::front_window()
     }
 
+    fn since_typing() -> Option<Duration> {
+        const HID_SYSTEM_STATE: i32 = 1;
+        const KEY_DOWN: u32 = 10;
+        // SAFETY: a plain call. It is negative or huge if no key was pressed yet.
+        let seconds = unsafe { CGEventSourceSecondsSinceLastEventType(HID_SYSTEM_STATE, KEY_DOWN) };
+        Duration::try_from_secs_f64(seconds).ok()
+    }
+
     fn check_input() -> Result<(), Error> {
         if accessibility_granted() { Ok(()) } else { Err(Self::input_start_error(NewConError::NoPermission)) }
     }
@@ -132,6 +140,7 @@ unsafe extern "C" {
 unsafe extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGRequestScreenCaptureAccess() -> bool;
+    fn CGEventSourceSecondsSinceLastEventType(state: i32, event_type: u32) -> f64;
 }
 
 unsafe extern "C" {

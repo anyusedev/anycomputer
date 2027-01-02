@@ -19,6 +19,12 @@ pub struct Status {
     restart_needed: bool,
 }
 
+impl Status {
+    pub fn all_granted(&self) -> bool {
+        self.permissions.all_granted()
+    }
+}
+
 /// What the window shows. `None` if this system needs no permissions.
 pub struct Watch(Mutex<Option<Status>>);
 
@@ -55,6 +61,7 @@ pub async fn run(app: AppHandle) {
         {
             tracing::info!("macOS permissions changed: {status:?}");
             let _ = app.emit("permissions", status);
+            crate::update_tray(&app);
         }
     }
 }
