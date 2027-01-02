@@ -121,9 +121,10 @@ can update themselves. The builds in the next section can't.
 - **Extension for Claude Desktop**: it doesn't update itself. Install the
   `.mcpb` file of the new release over it.
 
-The app and the CLI only install files that are signed with the project's update
-key, for the version that was announced. The most an agent can do is click the
-tray menu, and so install that release earlier.
+The app and the CLI only install files that are signed with both of the project's
+update keys, for the version that was announced. One key is Ed25519, and the
+other SLH-DSA, which a quantum computer can't forge either. The most an agent can
+do is click the tray menu, and so install that release earlier.
 
 After an update, agents that were connected to the app have to connect again.
 
@@ -371,8 +372,8 @@ CI runs it on macOS and Windows.
 
 `scripts/test-update.sh` builds an old and a new version and checks that the old
 app and CLI turn into the new ones: not while an agent is active, not with a
-changed file, and without forgetting that control was paused. CI runs it on
-macOS, Ubuntu and Windows.
+changed file or only one valid signature, and without forgetting that control was
+paused. It needs `minisign` 2. CI runs it on macOS, Ubuntu and Windows.
 
 On macOS, the screen recording permission takes effect after the app
 restarts; the one to control the Mac takes effect immediately.
@@ -381,36 +382,65 @@ restarts; the one to control the Mac takes effect immediately.
 
 1. Raise `version` in `Cargo.toml` and merge that.
 2. Run the [release workflow](https://github.com/anyusedev/anycomputer/actions/workflows/release.yml)
-   on `main`. It builds everything, but signs nothing: the signing keys are not
-   on GitHub.
-3. On the Mac with the keys, check out the commit that it built and run
-   `scripts/release.sh <id of the workflow run>`. It has Xcode sign and notarize
-   the Mac app and CLI, puts the CLI into the extension for Claude Desktop, signs
-   the other packages with the update key, checks them, and drafts a release.
-   With `--rehearse`, it leaves out the draft and also takes a build of another
-   branch. Delete what a rehearsal made after trying it: the signatures are
-   real.
-4. Try the draft's files, then publish it. Installed copies update to it from
+   on `main`. Once it has built everything, approve the `sign` job. That signs
+   and notarizes the Mac app and CLI, puts the CLI into the extension for Claude
+   Desktop, signs the other packages with the update keys, checks them, and
+   drafts a release.
+3. Try the draft's files, then publish it. Installed copies update to it from
    then on.
 
 Don't mark a release as a pre-release: installed copies don't see those.
 
-The Mac needs to be unlocked while it signs, as Xcode can't reach its account
-otherwise, and to have:
+The keys are secrets of the GitHub environment `release`. It gives them out only
+on `main`, and only after a person's approval:
 
-- Xcode, signed in to the Apple Developer account as its account holder. Xcode
-  creates the Developer ID certificate the first time, and Apple keeps it.
-- The update key in `~/.anycomputer-release/anycomputer-update.key`, and its
-  password in the login keychain under `anycomputer-update-key`, with no program
-  allowed to read it. So macOS asks during each release. Answer **Allow**, not
-  **Always Allow**, or any program on that Mac could sign updates from then on.
-  The key's public half is `scripts/update-key.pub`, which goes into every build.
-- `gh`, signed in to an account that can write to this repository, `jq`,
-  `minisign` and Node.js.
+| Name | What |
+|---|---|
+| `UPDATE_KEYS` | The update keys, see below |
+| `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD` | A Developer ID Application certificate with its private key, as base64 of a `.p12` file. Only the account holder can create one |
+| `APPLE_API_KEY`, `APPLE_API_ISSUER`, `APPLE_API_KEY_P8` | An App Store Connect team key with the Developer role, for notarization: its ID, its issuer, and the `.p8` file |
 
-**Keep a copy of the update key and its password somewhere safe.** Without them,
-installed copies can't be updated any more. If another Apple team ever signs the
-app, every Mac has to grant the permissions again.
+The Apple ones can be replaced, but if another Apple team ever signs the app,
+every Mac has to grant the permissions again.
+
+### The update keys
+
+Every package that updates itself is signed with two keys, and installed copies
+want both signatures: Ed25519, and SLH-DSA, which a quantum computer can't forge
+either. The public halves are in `scripts/update-keys.pub` and go into every
+build. The secret halves are one line of text. It is the password of the entry
+"anycomputer update keys" in Apple's Passwords app, which syncs it to your
+devices, and the secret `UPDATE_KEYS` of the GitHub environment `release`, which
+never shows it again.
+
+**Don't delete that entry.** Without the keys, installed copies can't be updated
+any more. On any Mac with this repository and `minisign` 2, run one of these. They
+ask you to copy the entry's password:
+
+- `scripts/update-keys.sh check` to see whether it is complete and right.
+- `scripts/update-keys.sh upload` to also give it to GitHub, such as after the
+  secret was deleted.
+
+### Change the update keys
+
+Only needed if someone else may have them, or if an algorithm is broken. It takes
+two releases, as installed copies only trust the keys that they have:
+
+1. On a Mac, pause anycomputer and quit other agents, as they could read the
+   clipboard. Run `scripts/update-keys.sh new`, and merge the
+   `scripts/next-update-keys.pub*` that it makes. Then release a version. It is
+   still signed with the current keys, but has the next ones. Right before you
+   publish it, run `scripts/update-keys.sh check` with the new entry: copies that
+   install this version can only be updated with those keys.
+2. Before any other release, run `scripts/update-keys.sh switch <version>`. It
+   checks the published release, and makes the next keys the current ones. Merge
+   what it changes, and run `scripts/update-keys.sh upload` with the new entry.
+   From then on, releases are signed with the new keys.
+
+Keep the release of step 1 and its files on GitHub. Each pair of keys has its own
+`latest-*.json`, and the one of older keys keeps pointing to that release. So a
+copy that missed it installs it first, and then the latest one. Copies never go
+back to a lower version.
 
 ## Roadmap
 

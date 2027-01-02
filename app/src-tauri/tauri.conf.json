@@ -48,7 +48,6 @@
   },
   "plugins": {
     "updater": {
-      "endpoints": ["https://github.com/anyusedev/anycomputer/releases/latest/download/latest.json"],
       "pubkey": "",
       "requireSignedVersion": true
     }

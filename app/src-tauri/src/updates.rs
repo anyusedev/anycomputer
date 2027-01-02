@@ -1,19 +1,22 @@
 //! Keeps the app up to date: looks for a new release, downloads it, and
 //! installs it while no agent is active, which restarts the app.
 //!
-//! The updater plugin only installs files signed with our update key, for the
-//! version that the signature names. Nothing an agent or a remote caller sends
-//! can choose what gets installed. At most, an agent can click the tray menu,
+//! Only files signed with both of our update keys get installed, for the version
+//! that the signatures name. The updater plugin checks one of them, and
+//! `anycomputer_release` both. Nothing an agent or a remote caller sends can
+//! choose what gets installed. At most, an agent can click the tray menu,
 //! and so install that release earlier.
 //!
-//! Only release builds update themselves: their configuration has the public
-//! half of the key, which is empty in tauri.conf.json.
+//! Only release builds update themselves: they have the public halves of the
+//! keys. `check` gives the plugin its one, so tauri.conf.json has none.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anycomputer_platform::{Controller, LocalComputer};
+use anycomputer_release::{KEYS, Package};
+use anyhow::Context;
 use serde::Serialize;
 use tauri::menu::MenuItem;
 use tauri::utils::config::BundleType;
@@ -31,6 +34,7 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// How long agents must have been quiet before an update may restart the app.
 /// scripts/test-update.sh shortens it.
 const IDLE: Duration = Duration::from_secs(if option_env!("ANYCOMPUTER_UPDATE_TEST").is_some() { 10 } else { 10 * 60 });
+const NO_KEYS: &str = "this build has no update keys";
 const HOLD: &str = "anycomputer is restarting to install an update; try again in a minute";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -86,9 +90,8 @@ pub struct Updates {
 
 impl Updates {
     pub fn new(app: &AppHandle, controller: Arc<Controller>, settings: Arc<SettingsFile>) -> Arc<Self> {
-        let key = app.config().plugins.0.get("updater").and_then(|updater| updater["pubkey"].as_str());
         // A bare executable has nothing to replace.
-        let on = key.is_some_and(|key| !key.is_empty()) && tauri::utils::platform::bundle_type().is_some();
+        let on = KEYS.is_some() && tauri::utils::platform::bundle_type().is_some();
         Arc::new(Self {
             app: app.clone(),
             controller,
@@ -143,12 +146,15 @@ impl Updates {
         if self.status() == Status::Off {
             return;
         }
+        // Agents can only connect from about now on, so count being idle from
+        // here. Starting the app can take longer than `IDLE` in a test.
+        let started = Instant::now();
         // The person asked to install what was found.
         let mut asked = false;
         loop {
             self.set_status(Status::Checking);
             let status = match self.check().await {
-                Ok(Some(update)) => match self.install_when_idle(update, &mut asked).await {
+                Ok(Some(update)) => match self.install_when_idle(update, started, &mut asked).await {
                     // It has waited long, so look whether there is a newer one.
                     Ok(()) => continue,
                     Err(e) => Status::Failed { message: format!("{e:#}") },
@@ -171,9 +177,12 @@ impl Updates {
 
     async fn check(&self) -> anyhow::Result<Option<Update>> {
         let app = self.app.clone();
+        let keys = KEYS.context(NO_KEYS)?;
         let updater = self
             .app
             .updater_builder()
+            .pubkey(keys.for_tauri())
+            .endpoints(vec![keys.latest_url()?.parse()?])?
             // Windows only: the plugin ends the process itself there, unless
             // the installer can't be started.
             .on_before_exit(move || {
@@ -191,7 +200,7 @@ impl Updates {
 
     /// Returns `Ok` if the update couldn't be installed for so long that there
     /// may be a newer one by now.
-    async fn install_when_idle(&self, update: Update, asked: &mut bool) -> anyhow::Result<()> {
+    async fn install_when_idle(&self, update: Update, started: Instant, asked: &mut bool) -> anyhow::Result<()> {
         let version = update.version.clone();
         let found = Instant::now();
         let needs_password = needs_password();
@@ -203,13 +212,14 @@ impl Updates {
             self.set_status(Status::Available { version: version.clone(), automatic, failed });
             *asked |= self.clicked.swap(false, Ordering::SeqCst);
             let idle = if *asked { Duration::ZERO } else { IDLE };
-            if (*asked || automatic) && self.controller.is_idle(idle) {
+            if (*asked || automatic) && started.elapsed() >= idle && self.controller.is_idle(idle) {
                 self.set_status(Status::Installing { version: version.clone() });
                 let package = match &package {
                     Some(package) => package,
                     None => {
                         let download = update.download(|_, _| {}, || {});
-                        package.insert(tokio::time::timeout(DOWNLOAD_TIMEOUT, download).await??)
+                        let file = tokio::time::timeout(DOWNLOAD_TIMEOUT, download).await??;
+                        package.insert(verify(&update, file).await?)
                     }
                 };
                 // An agent may have started again during the download.
@@ -265,6 +275,37 @@ impl Updates {
         self.app.request_restart();
         // Keep the hold until the process ends.
         std::future::pending().await
+    }
+}
+
+/// Returns the file if both of its signatures are right.
+async fn verify(update: &Update, file: Vec<u8>) -> anyhow::Result<Vec<u8>> {
+    let keys = KEYS.context(NO_KEYS)?;
+    let name = package_name().context("this build isn't from a package")?;
+    let version = update.version.parse()?;
+    // The plugin only knows about the first signature. Which entry this finds
+    // doesn't matter for security, as its signatures have to fit the file.
+    let package = update.raw_json["platforms"]
+        .as_object()
+        .and_then(|platforms| platforms.values().find(|package| package["signature"] == update.signature.as_str()))
+        .context("the release doesn't list this package")?;
+    let package: Package = serde_json::from_value(package.clone())?;
+    tokio::task::spawn_blocking(move || {
+        anycomputer_release::verify(&file, &package, keys, &name, &version)?;
+        Ok(file)
+    })
+    .await?
+}
+
+/// The name that scripts/package.sh gives to the package this app is from.
+fn package_name() -> Option<String> {
+    let arch = std::env::consts::ARCH;
+    match tauri::utils::platform::bundle_type()? {
+        BundleType::App | BundleType::Dmg => Some("anycomputer-macos.app.tar.gz".into()),
+        BundleType::AppImage => Some(format!("anycomputer-linux-{arch}.AppImage")),
+        BundleType::Deb => Some(format!("anycomputer-linux-{arch}.deb")),
+        BundleType::Nsis => Some(format!("anycomputer-windows-{arch}-setup.exe")),
+        _ => None,
     }
 }
 

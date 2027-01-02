@@ -4,7 +4,7 @@
 #
 #   scripts/package-mcpb.sh <CLI for macOS> <CLI for Windows> <file to write>
 #
-# It uses no tool from npm, as scripts/release.sh runs it on the Mac that has
+# It uses no tool from npm, as scripts/sign-mac.sh runs it on a machine that has
 # the keys.
 set -euo pipefail
 mac=$1 windows=$2 out=$3

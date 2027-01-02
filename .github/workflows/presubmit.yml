@@ -284,9 +284,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Get minisign
+        run: |
+          scripts/get-minisign.sh "$RUNNER_TEMP/minisign"
+          echo "$RUNNER_TEMP/minisign" >> "$GITHUB_PATH"
       - if: runner.os == 'Linux'
         run: |
-          sudo apt-get update && sudo apt-get install -y $LINUX_DEPS xvfb minisign
+          sudo apt-get update && sudo apt-get install -y $LINUX_DEPS xvfb
           xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session scripts/test-update.sh
       - if: runner.os != 'Linux'
         run: scripts/test-update.sh
