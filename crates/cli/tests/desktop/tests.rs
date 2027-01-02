@@ -1,5 +1,6 @@
 //! The tests, shared by macOS and Linux.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -621,6 +622,29 @@ fn click_and_type(agent: &mut Agent) {
     expect_text(probe, "Over HTTP");
 }
 
+/// The left, right, top and bottom of the app's yellow notice. Other things on the
+/// screen can be just as yellow, such as an icon or the wallpaper, but only the
+/// notice has many wide rows that start and end at the same place.
+fn yellow_notice(screen: &RgbaImage) -> Option<(u32, u32, u32, u32)> {
+    let yellow =
+        |x, y| [254, 243, 199].iter().zip(screen.get_pixel(x, y).0).all(|(&a, b): (&u8, _)| a.abs_diff(b) < 25);
+    let mut rows = HashMap::<(u32, u32), Vec<u32>>::new();
+    for y in 0..screen.height() {
+        let mut start = None;
+        for x in 0..=screen.width() {
+            if x < screen.width() && yellow(x, y) {
+                start.get_or_insert(x);
+            } else if let Some(left) = start.take()
+                && x - left > 300
+            {
+                rows.entry((left, x - 1)).or_default().push(y);
+            }
+        }
+    }
+    let ((left, right), rows) = rows.into_iter().max_by_key(|(_, rows)| rows.len())?;
+    (rows.len() >= 10).then(|| (left, right, rows[0], rows[rows.len() - 1]))
+}
+
 /// Click the second button in the app's yellow notice, like a person: through a
 /// server that doesn't belong to the app.
 fn resume_and_ignore_the_mouse(shot: (i32, i32)) {
@@ -637,14 +661,11 @@ fn resume_and_ignore_the_mouse(shot: (i32, i32)) {
     };
     let (x, y) = wait_for(ARRIVAL, || {
         let screen = screen();
-        let yellow = |color: [u8; 4]| [254, 243, 199].iter().zip(color).all(|(&a, b): (&u8, _)| a.abs_diff(b) < 25);
-        let found = || screen.enumerate_pixels().filter(|(_, _, color)| yellow(color.0));
-        let (left, right) = (found().map(|p| p.0).min()?, found().map(|p| p.0).max()?);
-        let (top, bottom) = (found().map(|p| p.1).min()?, found().map(|p| p.1).max()?);
+        let (left, right, top, bottom) = yellow_notice(&screen)?;
         // Where the button is in the notice, as a part of the whole screen.
         let x = (left + (right - left) / 2) as f64 / screen.width() as f64;
         let y = (top as f64 + (bottom - top) as f64 * 0.66) / screen.height() as f64;
-        (right - left > 300).then_some((x, y))
+        Some((x, y))
     })
     .expect("the app's window to say that the mouse paused control");
     let coordinate = [(x * shot.0 as f64) as i32, (y * shot.1 as f64) as i32];
