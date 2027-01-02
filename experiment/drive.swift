@@ -123,3 +123,4 @@ for (name, at, input) in [("target", CGPoint(x: 80, y: 63), CGPoint(x: 100, y: 3
 }
 step("what the person types still goes to the person") { for d in [true, false] { CGEvent(keyboardEventSource: nil, virtualKey: 7, keyDown: d)!.post(tap: .cghidEventTap) } }
 exit(0)
+// on macOS 26
