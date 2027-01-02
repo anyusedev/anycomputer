@@ -4,12 +4,16 @@
 //! per app in System Settings > Privacy & Security, and tied to the app's
 //! code signature, so a re-signed build must be granted again.
 
-use std::ffi::{c_char, c_int};
+use std::ffi::{CStr, c_char, c_int};
 use std::sync::Once;
 
+use core_foundation::base::TCFType;
+use core_foundation::boolean::CFBoolean;
+use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
+use core_foundation::string::{CFString, CFStringRef};
 use enigo::{Enigo, Key, NewConError, Settings};
 
-use super::{Os, Permissions};
+use super::{Control, Os, Permission, Permissions};
 
 pub(crate) struct MacOs;
 
@@ -24,17 +28,31 @@ impl Os for MacOs {
 
     fn permissions() -> Option<Permissions> {
         Some(Permissions {
-            accessibility: accessibility_granted(),
+            control: control(),
             control_pane: control_pane(),
+            control_by_hand: os_version() >= (27, 3),
             screen_recording: screen_recording_granted(),
         })
     }
 
-    /// Shows the system prompt (once per app; afterwards the user must use
-    /// System Settings).
-    fn request_screen_recording() -> bool {
-        // SAFETY: no preconditions.
-        unsafe { CGRequestScreenCaptureAccess() }
+    fn open_permission_settings(permission: Permission) -> std::io::Result<()> {
+        // Asking first puts this app in the list, so that the user only has to
+        // turn it on. Since macOS 27.3 that no longer works for control.
+        let anchor = match permission {
+            Permission::ScreenRecording => {
+                request_screen_recording();
+                "Privacy_ScreenCapture"
+            }
+            Permission::Control => {
+                request_control();
+                // On every version, whatever it calls the list. Since 27.3, the
+                // one called "Accessibility" is `Privacy_AccessibilityApps`.
+                "Privacy_Accessibility"
+            }
+        };
+        let url = format!("x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?{anchor}");
+        let status = std::process::Command::new("/usr/bin/open").arg(url).status()?;
+        if status.success() { Ok(()) } else { Err(std::io::Error::other(status.to_string())) }
     }
 
     /// Without Screen Recording, macOS still "captures", but only the
@@ -47,7 +65,7 @@ impl Os for MacOs {
         // System Settings: a command-line tool is hard to add there by hand.
         static ASK: Once = Once::new();
         ASK.call_once(|| {
-            Self::request_screen_recording();
+            request_screen_recording();
         });
         Err(Error::Capture(missing_permission(
             "Screen Recording",
@@ -90,6 +108,8 @@ impl Os for MacOs {
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
+    fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> bool;
+    static kAXTrustedCheckOptionPrompt: CFStringRef;
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -106,11 +126,66 @@ unsafe extern "C" {
         new: *const c_void,
         new_len: usize,
     ) -> c_int;
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
 }
+
+/// `RTLD_DEFAULT`: look in everything this process has loaded.
+const ANYWHERE: *mut c_void = -2isize as *mut c_void;
 
 fn accessibility_granted() -> bool {
     // SAFETY: argument-less query with no preconditions.
     unsafe { AXIsProcessTrusted() }
+}
+
+/// Since macOS 27.3, the user can allow control of chosen apps only, and then
+/// `AXIsProcessTrusted` already says yes.
+fn control() -> Control {
+    if !accessibility_granted() {
+        return Control::Off;
+    }
+    match controls_all_apps() {
+        Some(false) => Control::SomeApps,
+        // Before 27.3 there is only all or nothing.
+        Some(true) | None => Control::On,
+    }
+}
+
+/// `None` before macOS 27.3, which doesn't know the question.
+fn controls_all_apps() -> Option<bool> {
+    let target = ax_constant(c"kAXTrustedCheckOptionTargetBundleIdentifier")?;
+    let all_apps = ax_constant(c"kAXTrustedCheckTargetAllApplications")?;
+    let options = CFDictionary::from_CFType_pairs(&[(target, all_apps)]);
+    // SAFETY: `options` is a valid dictionary for the duration of the call.
+    Some(unsafe { AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef()) })
+}
+
+/// A string constant that only newer versions of macOS have.
+fn ax_constant(name: &CStr) -> Option<CFString> {
+    // SAFETY: if there is a symbol with one of the names above, it is a
+    // `CFStringRef` that is never released.
+    unsafe {
+        let symbol = dlsym(ANYWHERE, name.as_ptr()).cast::<CFStringRef>();
+        let string = *symbol.as_ref()?;
+        (!string.is_null()).then(|| CFString::wrap_under_get_rule(string))
+    }
+}
+
+/// Up to macOS 27.2, shows the system prompt and puts this app in the list.
+fn request_control() {
+    // SAFETY: the constant is never released, and `options` is a valid
+    // dictionary for the duration of the call.
+    unsafe {
+        let prompt = CFString::wrap_under_get_rule(kAXTrustedCheckOptionPrompt);
+        let options = CFDictionary::from_CFType_pairs(&[(prompt, CFBoolean::true_value())]);
+        AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef());
+    }
+}
+
+/// Shows the system prompt (once per app; afterwards the user must use System
+/// Settings) and puts this app in the list.
+fn request_screen_recording() {
+    // SAFETY: no preconditions.
+    unsafe { CGRequestScreenCaptureAccess() };
 }
 
 fn screen_recording_granted() -> bool {
@@ -295,6 +370,12 @@ mod tests {
         ] {
             assert_eq!(control_pane_on(parse_version(version)), pane, "macOS {version}");
         }
+    }
+
+    /// Partial control goes unnoticed if Apple renames these.
+    #[test]
+    fn knows_partial_control_since_27_3() {
+        assert_eq!(controls_all_apps().is_some(), os_version() >= (27, 3));
     }
 
     #[test]

@@ -25,12 +25,39 @@ pub(crate) use self::macos::MacOs as Current;
 pub(crate) use self::windows::Windows as Current;
 
 /// The permissions that a user grants an app, on systems that have them.
-#[derive(Debug, Clone, Copy, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct Permissions {
-    pub accessibility: bool,
-    /// What the system's settings call the accessibility permission.
+    /// To use the mouse and keyboard.
+    pub control: Control,
+    /// What the system's settings call the permission to control the computer.
     pub control_pane: &'static str,
+    /// Asking doesn't put this app in that list: the user has to add it.
+    pub control_by_hand: bool,
+    /// To take screenshots. macOS may only tell a process about a change after
+    /// it restarts.
     pub screen_recording: bool,
+}
+
+impl Permissions {
+    pub fn all_granted(&self) -> bool {
+        self.control == Control::On && self.screen_recording
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Control {
+    Off,
+    /// Only of the apps that the user chose.
+    SomeApps,
+    On,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Permission {
+    Control,
+    ScreenRecording,
 }
 
 /// Which permissions this process has; `None` if this system needs none.
@@ -38,10 +65,10 @@ pub fn permissions() -> Option<Permissions> {
     Current::permissions()
 }
 
-/// Ask the user for permission to capture the screen, where that is needed.
-/// Returns whether we have it.
-pub fn request_screen_recording() -> bool {
-    Current::request_screen_recording()
+/// Ask for a permission, and open the page of the system's settings where the
+/// user grants it. Does nothing if this system needs none.
+pub fn open_permission_settings(permission: Permission) -> std::io::Result<()> {
+    Current::open_permission_settings(permission)
 }
 
 pub(crate) trait Os {
@@ -59,8 +86,8 @@ pub(crate) trait Os {
         None
     }
 
-    fn request_screen_recording() -> bool {
-        true
+    fn open_permission_settings(_permission: Permission) -> std::io::Result<()> {
+        Ok(())
     }
 
     /// Fail if apps can't see or control the screen at the moment.
