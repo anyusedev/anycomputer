@@ -104,6 +104,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Check that main still has these workflows
+        run: |
+          # GitHub only lets a workflow make a release of a commit with the same
+          # workflows as main, and main can change before someone approves.
+          git fetch --quiet --depth 1 origin main
+          if ! git diff --quiet HEAD FETCH_HEAD -- .github/workflows; then
+            echo "::error::The workflows on main have changed since this run started. Start a new one."
+            exit 1
+          fi
       - name: Check that the version is new
         env:
           GH_TOKEN: ${{ github.token }}
