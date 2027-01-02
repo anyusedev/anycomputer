@@ -1,10 +1,14 @@
 name: presubmit
 
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
+  # To save caches, for when the crates, this file or (daily) Rust has changed.
+  push:
+    branches: [main]
+    paths: [Cargo.lock, "**/Cargo.toml", ".cargo/**", .github/workflows/presubmit.yml]
+  schedule:
+    - cron: "17 9 * * *"
 
 concurrency:
   group: presubmit-${{ github.ref }}
@@ -15,9 +19,9 @@ concurrency:
 # GitHub's free plan. So keep those jobs few and short.
 #
 # A pull request has to be up to date to be merged, so what gets to main has just
-# passed here. A push to main only runs the jobs that build, to save their caches.
-# Only main saves them: GitHub keeps 10 GB, which those of a few pull requests
-# would fill.
+# passed here. On main, this only runs when caches may have to be saved, and only
+# the jobs that build. Pull requests don't save any: GitHub keeps 10 GB, which
+# those of a few would fill.
 env:
   CARGO_TERM_COLOR: always
   # Makes for smaller caches.
@@ -129,7 +133,7 @@ jobs:
   # What was built above, on every macOS version we support.
   macos-versions:
     needs: [macos, mcpb]
-    if: github.event_name != 'push'
+    if: github.event_name != 'push' && github.event_name != 'schedule'
     strategy:
       fail-fast: false
       matrix:
@@ -311,7 +315,7 @@ jobs:
   # On macOS, macos-versions does this.
   mcpb-test:
     needs: mcpb
-    if: github.event_name != 'push'
+    if: github.event_name != 'push' && github.event_name != 'schedule'
     runs-on: windows-latest
     defaults:
       run:
@@ -361,9 +365,9 @@ jobs:
 
   # The only check that `main` requires: every other job has to be in `needs`.
   # It always runs, as GitHub counts a required check that is skipped as passed,
-  # except after a push to main, where nothing is left to merge and jobs are skipped.
+  # except on main, where nothing is left to merge and jobs are skipped.
   all-passed:
-    if: always() && github.event_name != 'push'
+    if: always() && github.event_name != 'push' && github.event_name != 'schedule'
     needs: [protocol, check, macos, macos-versions, linux, windows, mcpb, mcpb-test, update]
     runs-on: ubuntu-24.04
     steps:
