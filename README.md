@@ -60,7 +60,7 @@ calls by adding `computer_` (see
 
 | Tool | Input |
 |---|---|
-| `computer_screenshot` | – (returns a PNG, at most 1920×1080 by default) |
+| `computer_screenshot` | – (returns a PNG, or a JPEG if that is over 0.7 MB; at most 1920×1080 by default) |
 | `computer_zoom` | `region: [x1, y1, x2, y2]`: full-resolution view of part of the screen |
 | `computer_left_click`, `computer_right_click`, `computer_middle_click`, `computer_double_click`, `computer_triple_click` | `coordinate?: [x, y]`, `text?`: modifiers to hold, e.g. `"shift"` |
 | `computer_mouse_move` | `coordinate` |
