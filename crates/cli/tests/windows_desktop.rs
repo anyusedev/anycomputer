@@ -9,6 +9,8 @@
 
 mod support;
 
+use std::path::Path;
+use std::process::Command;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -22,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
-use support::Client;
+use support::{Client, Stop, post, wait_for};
 
 /// Show a topmost multi-line text box at `rect` (x, y, w, h), on a thread
 /// that serves its messages until the process exits.
@@ -95,4 +97,35 @@ fn drives_a_text_box() {
     // with the arrow-pad keys: this kind of text box has no Ctrl+A.)
     server.call("computer_key", json!({"text": "ctrl+Home ctrl+shift+End ctrl+x A b shift+c plus"}));
     expect_text(text_box, "AbC+");
+}
+
+#[test]
+#[ignore = "needs an interactive desktop; starts the app that ANYCOMPUTER_APP names"]
+fn stdio_goes_through_the_app() {
+    const APP_PORT: u16 = 8765;
+    const LIMIT: Duration = Duration::from_secs(10);
+    let app_answers = || post(APP_PORT, None, None, "{}").is_ok();
+    if std::env::var_os("ANYCOMPUTER_APP").is_none() {
+        println!("skipped: set ANYCOMPUTER_APP to the app's executable to test it");
+        return;
+    }
+    assert!(!app_answers(), "port {APP_PORT} is taken; is the app already running?");
+
+    // Both start it at once.
+    let (mut first, mut second) = (Client::through_app(Path::new("")), Client::through_app(Path::new("")));
+    first.start_call("computer_screenshot", json!({}));
+    second.call("computer_screenshot", json!({})).image();
+    first.call("computer_screenshot", json!({})).image();
+    let filter = ["/fi", "imagename eq anycomputer-app.exe", "/nh", "/fo", "csv"];
+    let running = Command::new("tasklist").args(filter).output().unwrap().stdout;
+    let running = String::from_utf8_lossy(&running).matches("anycomputer-app.exe").count();
+
+    // It outlives the client that started it.
+    first.stop(Stop::CloseInput);
+    second.stop(Stop::CloseInput);
+    let outlives = app_answers();
+    Command::new("taskkill").args(["/f", "/im", "anycomputer-app.exe"]).status().unwrap();
+    wait_for(LIMIT, || (!app_answers()).then_some(())).expect("the app to stop");
+    assert_eq!(running, 1, "the app runs more than once");
+    assert!(outlives, "the app ended with its client");
 }

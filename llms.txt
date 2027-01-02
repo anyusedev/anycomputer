@@ -1,17 +1,19 @@
 # anycomputer
 
-> An open-source (AGPL-3.0) desktop app and headless server that let AI agents use this computer over MCP: they can take screenshots and use the mouse and keyboard. Runs on macOS, Windows and Linux (X11), and works with any MCP client, such as Claude Code, Claude Desktop, Codex or Cursor.
+> An open-source (AGPL-3.0) desktop app that lets AI agents use this computer over MCP: they can take screenshots and use the mouse and keyboard. Runs on macOS, Windows and Linux (X11), and works with any MCP client, such as Claude Code, Claude Desktop, Codex or Cursor.
 
 To connect an agent, pick one:
 
-- **Desktop app**: serves MCP over HTTP at `http://127.0.0.1:8765/mcp` and needs the token shown in its window, sent as `Authorization: Bearer <token>`. Only the app has the on-screen indicator, the pause button and hotkey, and the activity log.
-- **Claude Desktop**: install `anycomputer.mcpb` from the [latest release](https://github.com/anyusedev/anycomputer/releases/latest), for macOS and Windows. It contains the headless server.
-- **Headless server**: the MCP client starts `anycomputer stdio` itself, or connects to `anycomputer http`, which prints a token.
+- **Desktop app, over stdio**: the MCP client starts `anycomputer stdio`, the binary next to the app's own executable. It passes calls on to the app, starts the app if needed, and needs no token. The app's window shows the exact command.
+- **Desktop app, over HTTP**: the app serves MCP at `http://127.0.0.1:8765/mcp` and needs the token shown in its window, sent as `Authorization: Bearer <token>`.
+- **Claude Desktop**: install `anycomputer.mcpb` from the [latest release](https://github.com/anyusedev/anycomputer/releases/latest), for macOS and Windows. It contains the binary, and doesn't use the app.
+- **Without the app**: the MCP client starts `anycomputer stdio --standalone`, or connects to `anycomputer http`, which prints a token. Only the app has the on-screen indicator, the pause button and hotkey, and the activity log.
 
 When using the tools:
 
 - Take a `computer_screenshot` first. All coordinates are pixels in the latest screenshot.
-- Control pauses when the person moves the pointer or pauses it. Every action is then refused, so stop and ask them instead of retrying. They resume in the app; the headless server has no resume, so it has to be restarted. In the Claude Desktop extension, moving the pointer doesn't pause control by default.
+- Control pauses when the person moves the pointer or pauses it. Every action is then refused, so stop and ask them instead of retrying. They resume in the app; without the app there is no resume, so the server has to be restarted. In the Claude Desktop extension, moving the pointer doesn't pause control by default.
+- If a tool says that the app isn't running, ask the person to open it. They may have quit it to stop you.
 - The server listens on loopback only. Never bind it to a public interface.
 
 ## Docs

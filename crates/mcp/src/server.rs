@@ -17,7 +17,10 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, ServerCapabilities,
+    ServerConfig,
+};
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, schemars, tool, tool_handler, tool_router};
 use serde::Deserialize;
@@ -171,7 +174,7 @@ fn point([x, y]: [i32; 2]) -> Point {
     Point { x, y }
 }
 
-#[tool_router]
+#[tool_router(vis = "pub(crate)")]
 impl ComputerUseServer {
     #[tool(
         name = "computer_screenshot",
@@ -303,14 +306,24 @@ impl ComputerUseServer {
     }
 }
 
-#[tool_handler(
-    name = "anycomputer",
-    instructions = "Controls this computer's screen, mouse and keyboard. Take a screenshot first; \
-        every coordinate is in pixels of the latest screenshot. A pink frame or \"Agent in control\" label on screen is this \
-        server's own indicator: ignore it; clicks pass through it. Take a new screenshot after actions \
-        to check their effect. If a tool says control is paused, stop and ask the user to resume it."
-)]
+const INSTRUCTIONS: &str = "Controls this computer's screen, mouse and keyboard. Take a screenshot first; \
+    every coordinate is in pixels of the latest screenshot. A pink frame or \"Agent in control\" label on screen is this \
+    server's own indicator: ignore it; clicks pass through it. Take a new screenshot after actions \
+    to check their effect. If a tool says control is paused, stop and ask the user to resume it.";
+
+/// What the server tells clients about itself.
+pub(crate) fn server_config() -> ServerConfig {
+    ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        .with_server_info(Implementation::new("anycomputer", env!("CARGO_PKG_VERSION")))
+        .with_instructions(INSTRUCTIONS)
+}
+
+#[tool_handler]
 impl ServerHandler for ComputerUseServer {
+    fn get_info(&self) -> ServerConfig {
+        server_config()
+    }
+
     /// Like the one that `tool_handler` makes, but it drops the call when the
     /// client cancels it, e.g. because the user stopped the agent. That cuts
     /// the action short.

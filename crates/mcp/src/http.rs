@@ -20,6 +20,12 @@ use tokio_util::sync::CancellationToken;
 
 use crate::ComputerUseServer;
 
+/// Where the desktop app serves MCP.
+pub const APP_PORT: u16 = 8765;
+/// The file with the app's token, in the user's data directory. The folder is
+/// the `identifier` in tauri.conf.json.
+pub const APP_TOKEN_FILE: &str = "dev.anyuse.anycomputer/token";
+
 /// Generate a random token for clients to send as `Authorization: Bearer <token>`:
 /// 256 bits from the system's secure random generator, in hex.
 pub fn generate_token() -> String {

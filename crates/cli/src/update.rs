@@ -18,11 +18,6 @@ pub async fn run() -> anyhow::Result<()> {
     let keys = KEYS.context("this build can't update itself, as it isn't from a release")?;
     let current: Version = env!("CARGO_PKG_VERSION").parse()?;
 
-    // Fails only if there is one already. The downloads are public, so they
-    // don't need the post-quantum algorithms that this provider lacks; the one
-    // that has them needs more tools to build.
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::Client::builder()
         .user_agent("anycomputer-cli")
         .connect_timeout(CONNECT_TIMEOUT)

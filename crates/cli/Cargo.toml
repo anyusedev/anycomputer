@@ -1,6 +1,6 @@
 [package]
 name = "anycomputer-cli"
-description = "Headless computer-use MCP server (stdio or HTTP)"
+description = "Computer-use MCP server over stdio, carried out by the desktop app, or on its own"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -20,9 +20,10 @@ clap = { version = "4", features = ["derive", "env"] }
 anycomputer-mcp.workspace = true
 anycomputer-platform.workspace = true
 anycomputer-release.workspace = true
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "system-proxy"] }
+dirs.workspace = true
+reqwest = { workspace = true, features = ["json", "rustls-no-provider", "system-proxy"] }
 rmcp.workspace = true
-rustls = { version = "0.23", default-features = false, features = ["ring"] }
+rustls.workspace = true
 semver.workspace = true
 serde.workspace = true
 tokio.workspace = true
@@ -32,6 +33,12 @@ tracing-subscriber.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 self-replace = "1.5"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_Console",
+    "Win32_System_Threading",
+] }
 
 [target.'cfg(unix)'.dependencies]
 flate2 = "1"

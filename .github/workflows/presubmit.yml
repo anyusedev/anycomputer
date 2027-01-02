@@ -134,6 +134,17 @@ jobs:
             | grep anycomputer
           # E.g. "could not register the pause hotkey".
           if grep "could not" app.log; then exit 1; fi
+      # Programs that a job starts already have them. But an MCP client opens the
+      # app through macOS, and then it needs its own.
+      - name: Give the app the permissions that it asks people for
+        run: |
+          sudo sqlite3 -header "/Library/Application Support/com.apple.TCC/TCC.db" "
+            CREATE TEMP TABLE granted AS SELECT * FROM access WHERE client_type = 1 AND auth_value = 2
+              GROUP BY service, indirect_object_identifier;
+            UPDATE granted SET client = 'dev.anyuse.anycomputer', client_type = 0, csreq = NULL;
+            INSERT OR REPLACE INTO access SELECT * FROM granted;
+            SELECT service, client FROM access ORDER BY client;"
+          sudo pkill -x tccd || true
       # Drives the runner's real pointer and keyboard, through the CLI and the app.
       - name: End-to-end test on the desktop
         run: |
@@ -212,6 +223,10 @@ jobs:
             | grep anycomputer
           # E.g. "could not register the pause hotkey".
           if grep "could not" app.log; then exit 1; fi
+      - name: Check that the binary starts the app and passes calls on
+        run: |
+          ANYCOMPUTER_APP="$(cygpath -w "$PWD/target/release/anycomputer-app.exe")" \
+            cargo test -p anycomputer-cli --test windows_desktop -- --ignored stdio_goes_through_the_app
       - name: Package
         run: |
           mkdir -p dist

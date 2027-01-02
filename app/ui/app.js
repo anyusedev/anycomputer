@@ -10,25 +10,30 @@ let state = null;
 let tab = "claude";
 let tokenShown = false;
 
-// Snippets show a masked token unless revealed; Copy always copies the real one.
+// Where the app comes with the binary that MCP clients can start, the snippets
+// use that, which needs no token. Snippets that have the token show a masked one
+// unless revealed; Copy always copies the real one.
 function snippet(kind, reveal = tokenShown) {
-  const url = state.url;
+  const { command, url } = state;
   const token = reveal ? state.token : "<token>";
+  const json = (server) => JSON.stringify({ mcpServers: { computer: server } }, null, 2);
   switch (kind) {
     case "claude":
+      if (command) return `claude mcp add computer -- "${command}" stdio`;
       return `claude mcp add --transport http computer ${url} \\\n  --header "Authorization: Bearer ${token}"`;
     case "codex":
+      if (command)
+        return `# ~/.codex/config.toml\n[mcp_servers.computer]\ncommand = ${JSON.stringify(command)}\nargs = ["stdio"]`;
       return (
         `# ~/.codex/config.toml\n[mcp_servers.computer]\nurl = "${url}"\n` +
         `bearer_token_env_var = "ANYCOMPUTER_TOKEN"\n\n` +
         `# then, in the shell that runs codex:\nexport ANYCOMPUTER_TOKEN=${token}`
       );
+    case "json":
+      if (command) return json({ command, args: ["stdio"] });
+      return snippet("http", reveal);
     default:
-      return JSON.stringify(
-        { mcpServers: { computer: { type: "http", url, headers: { Authorization: `Bearer ${token}` } } } },
-        null,
-        2,
-      );
+      return json({ type: "http", url, headers: { Authorization: `Bearer ${token}` } });
   }
 }
 
@@ -73,6 +78,7 @@ function render() {
   const hotkey = { macos: "⌘⇧Esc", windows: "Ctrl+Alt+Esc" }[state.platform] ?? "Ctrl+Shift+Esc";
   $("hotkey").textContent = hotkey;
   $("snippet").textContent = snippet(tab);
+  $("tab-http").hidden = !state.command;
 
   const err = $("error");
   const problems = [];
