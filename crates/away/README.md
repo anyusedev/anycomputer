@@ -68,7 +68,8 @@ need a service that runs as root and a permission that only root can write.
 - After a touch, only this guard stops. The app has to remember not to start
   another one until the person has unlocked the Mac.
 - If the worker is killed, the desktop shows until its parent has locked the Mac.
-  If both are killed, the app has to do it, and it doesn't yet.
+  If both are killed or stopped, the app has to do it, and it doesn't yet. For that,
+  the parent writes a line with a dot twice a second while all is well.
 - What doesn't come in as keys or clicks isn't stopped: Siri, a screen share or
   AirPlay that was on already (they don't show the cover), and new USB devices.
 - macOS hides typing from the guard while a password field has the focus. The

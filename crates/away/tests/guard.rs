@@ -154,6 +154,10 @@ fn goes_on_while_all_is_well() {
     std::thread::sleep(Duration::from_secs(5));
     assert!(!mac.is_locked(), "{}", mac.log());
     drop(mac.guard.stdin.take());
+    let mut output = String::new();
+    std::io::Read::read_to_string(mac.guard.stdout.as_mut().unwrap(), &mut output).unwrap();
+    let beats = output.lines().filter(|&line| line == ".").count();
+    assert!((8..=16).contains(&beats), "the app has to see that it isn't stuck: {output}");
     assert_eq!(mac.end().0, 0);
 }
 

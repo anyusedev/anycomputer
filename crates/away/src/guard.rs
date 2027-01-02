@@ -6,11 +6,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anycomputer_away::session::{End, Mode, Session, Step};
+use anycomputer_away::session::{End, LOCK_SCREEN_DRAWN, Mode, Session, Step};
 use anycomputer_away_plugin::{QUESTION, YES};
 use anyhow::{Context, Result, ensure};
 
@@ -28,7 +28,8 @@ const STUCK: Duration = Duration::from_secs(3);
 const START: Duration = Duration::from_secs(10);
 /// How long after the allowed time the worker may still be locking the Mac.
 const OVERTIME: Duration = Duration::from_secs(10);
-/// The line for a sign of life. It isn't passed on.
+/// The line for a sign of life. The parent doesn't pass the worker's on, but gives
+/// its own, so that the app can lock the Mac if both are stuck.
 const ALIVE: &str = ".";
 
 enum News {
@@ -65,7 +66,7 @@ fn lock_for_sure() {
 pub fn supervise(run: &Run) -> Result<i32> {
     ensure!(lock::can_lock(), "this computer can't be locked from here");
     let refused = match start_worker(run) {
-        Ok((worker, seen)) => match watch(worker, &seen, now() + Duration::from_secs(run.lasts)) {
+        Ok((worker, seen, log)) => match watch(worker, &seen, &log, now() + Duration::from_secs(run.lasts)) {
             Some(code) => return Ok(code),
             None => "see above".into(),
         },
@@ -82,7 +83,7 @@ pub fn supervise(run: &Run) -> Result<i32> {
 /// When the worker last showed that it isn't stuck.
 type Seen = Arc<Mutex<Duration>>;
 
-fn start_worker(run: &Run) -> Result<(Child, Seen)> {
+fn start_worker(run: &Run) -> Result<(Child, Seen, SyncSender<String>)> {
     // SAFETY: no preconditions.
     ensure!(is_app(unsafe { libc::getppid() }), "only the anycomputer app may start this");
     let mut command = Command::new(std::env::current_exe()?);
@@ -110,6 +111,7 @@ fn start_worker(run: &Run) -> Result<(Child, Seen)> {
     std::thread::spawn(move || lines.iter().for_each(|line| say(&line)));
     let seen = Arc::new(Mutex::new(now() + START));
     let sees = seen.clone();
+    let log = pass_on.clone();
     std::thread::spawn(move || {
         for line in BufReader::new(from_worker).lines().map_while(Result::ok) {
             *sees.lock().unwrap() = now();
@@ -118,12 +120,13 @@ fn start_worker(run: &Run) -> Result<(Child, Seen)> {
             }
         }
     });
-    Ok((worker, seen))
+    Ok((worker, seen, log))
 }
 
 /// Until the worker is gone and the Mac is safe. `None` if the worker refused,
 /// before it covered or unlocked anything.
-fn watch(mut worker: Child, seen: &Seen, until: Duration) -> Option<i32> {
+fn watch(mut worker: Child, seen: &Seen, log: &SyncSender<String>, until: Duration) -> Option<i32> {
+    let mut next_beat = now();
     let why = loop {
         match worker.try_wait() {
             Ok(Some(status)) if status.success() => return Some(0),
@@ -139,8 +142,14 @@ fn watch(mut worker: Child, seen: &Seen, until: Duration) -> Option<i32> {
         if now() > until + OVERTIME && !lock::is_locked() {
             break "the worker went on after the allowed time".into();
         }
+        if now() >= next_beat {
+            let _ = log.try_send(ALIVE.into());
+            next_beat = now() + BEAT;
+        }
         std::thread::sleep(Duration::from_millis(50));
     };
+    lock_for_sure();
+    std::thread::sleep(LOCK_SCREEN_DRAWN);
     lock_for_sure();
     // Only now, as its cover goes with it. A stuck worker may also keep the
     // person's password from the lock screen.

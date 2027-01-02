@@ -27,6 +27,8 @@ unsafe extern "C" {
 
 const FIELD: &str = "UserPasswordTextField";
 const BUTTON: &str = "LUIBUTTON_GO";
+/// `kAXErrorCannotComplete`: no answer in time. It may have worked all the same.
+const NO_ANSWER: i32 = -25204;
 const TEXT: &str = "anycomputer";
 
 /// Returns false if the password field isn't there yet. Asks `go` before it
@@ -59,7 +61,7 @@ pub fn submit(go: impl Fn() -> bool) -> Result<bool> {
     let action = CFString::from_static_string(action);
     // SAFETY: as above.
     let done = unsafe { AXUIElementPerformAction(target.as_CFTypeRef(), action.as_concrete_TypeRef()) };
-    ensure!(done == 0, "the lock screen can't be used ({done})");
+    ensure!(matches!(done, 0 | NO_ANSWER), "the lock screen can't be used ({done})");
     Ok(true)
 }
 

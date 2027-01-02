@@ -9,7 +9,7 @@ use std::time::Duration;
 /// How long after a yes the unlock may still come.
 const LATE_UNLOCK: Duration = Duration::from_secs(5);
 /// The lock screen may be drawn a little after the Mac says that it is locked.
-const LOCK_SCREEN_DRAWN: Duration = Duration::from_millis(750);
+pub const LOCK_SCREEN_DRAWN: Duration = Duration::from_millis(750);
 /// How often to ask for the lock while the Mac isn't locked.
 const LOCK_AGAIN: Duration = Duration::from_millis(500);
 /// The time that an unlock may take in all.
