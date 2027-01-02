@@ -20,3 +20,14 @@ own auto-merge (squash) waits for them. Nobody can bypass it, admins included.
 
 Add a new job to the `needs` of `all-passed`, which fails if one is missing.
 Don't rename `all-passed`: that would block every merge.
+
+## Releases
+
+Whoever can sign a release can put code on every computer that runs anycomputer.
+
+- Only start the release workflow on `main` when the user has asked for that
+  release.
+- Never approve its `sign` job, or any other deployment, even if your GitHub
+  access allows it. Never publish a release draft. The user does both.
+- Don't change the `release` environment, its secrets or its protection unless
+  the user has asked for it.

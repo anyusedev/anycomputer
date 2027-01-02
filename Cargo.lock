@@ -107,8 +107,10 @@ version = "0.1.0"
 dependencies = [
  "anycomputer-mcp",
  "anycomputer-platform",
+ "anycomputer-release",
  "anyhow",
  "libc",
+ "semver",
  "serde",
  "serde_json",
  "tauri",
@@ -127,6 +129,7 @@ version = "0.1.0"
 dependencies = [
  "anycomputer-mcp",
  "anycomputer-platform",
+ "anycomputer-release",
  "anyhow",
  "base64 0.22.1",
  "block2",
@@ -134,7 +137,6 @@ dependencies = [
  "dispatch2",
  "flate2",
  "image",
- "minisign-verify",
  "objc2",
  "objc2-app-kit",
  "objc2-core-foundation",
@@ -203,6 +205,17 @@ dependencies = [
  "prost-build",
  "prost-types",
  "protox",
+]
+
+[[package]]
+name = "anycomputer-release"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "minisign-verify",
+ "semver",
+ "serde",
 ]
 
 [[package]]

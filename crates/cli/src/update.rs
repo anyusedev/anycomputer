@@ -1,44 +1,21 @@
 //! `anycomputer update`: replace this executable with the one from the latest
-//! release, after checking that it was signed with our update key for that
-//! version. The app uses the same key and the same `latest.json`.
+//! release, after checking that it was signed with our two update keys for that
+//! version. The app uses the same keys.
 
-use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{Context, bail, ensure};
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
-use minisign_verify::{PublicKey, Signature};
+use anycomputer_release::{KEYS, Latest, verify};
+use anyhow::{Context, bail};
 use semver::Version;
-use serde::Deserialize;
 
-/// The public half of the update key. Only release builds have it.
-const KEY: Option<&str> = option_env!("ANYCOMPUTER_UPDATE_KEY");
-/// scripts/test-update.sh sets another address.
-const LATEST: &str = match option_env!("ANYCOMPUTER_UPDATE_URL") {
-    Some(url) => url,
-    None => "https://github.com/anyusedev/anycomputer/releases/latest/download/latest.json",
-};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// The longest wait for more data.
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
-#[derive(Deserialize)]
-struct Latest {
-    version: Version,
-    platforms: HashMap<String, Package>,
-}
-
-#[derive(Deserialize)]
-struct Package {
-    url: String,
-    signature: String,
-}
-
 pub async fn run() -> anyhow::Result<()> {
-    let key = KEY.context("this build can't update itself, as it isn't from a release")?;
+    let keys = KEYS.context("this build can't update itself, as it isn't from a release")?;
     let current: Version = env!("CARGO_PKG_VERSION").parse()?;
 
     // Fails only if there is one already. The downloads are public, so they
@@ -53,7 +30,7 @@ pub async fn run() -> anyhow::Result<()> {
         .build()?;
     let get = async |url: &str| client.get(url).send().await?.error_for_status();
 
-    let latest: Latest = get(LATEST).await.context("can't look for updates")?.json().await?;
+    let latest: Latest = get(&keys.latest_url()?).await.context("can't look for updates")?.json().await?;
     if latest.version <= current {
         println!("anycomputer {current} is the latest version.");
         return Ok(());
@@ -63,9 +40,18 @@ pub async fn run() -> anyhow::Result<()> {
 
     println!("Downloading anycomputer {}...", latest.version);
     let file = get(&package.url).await?.bytes().await?;
-    verify(&file, &package.signature, key, &package_name(), &latest.version)?;
-    replace_this_executable(&unpack(&file)?)?;
+    verify(&file, package, keys, &package_name(), &latest.version)?;
+    // Found before replacing it, as Linux then calls this one deleted.
+    let current_exe = std::env::current_exe()?.canonicalize()?;
+    replace_executable(&current_exe, &unpack(&file)?)?;
     println!("Updated anycomputer from {current} to {}.", latest.version);
+    // That version may have newer update keys, and only it can tell whether there
+    // is a newer release signed with those. It can't go on forever, as every step
+    // has to be to a higher version.
+    let again = tokio::process::Command::new(&current_exe).arg("update").status().await;
+    if !again.is_ok_and(|status| status.success()) {
+        println!("Run `anycomputer update` again to see whether there is an even newer one.");
+    }
     println!("Servers that are already running keep the old version until your MCP client starts them again.");
     Ok(())
 }
@@ -77,27 +63,6 @@ fn package_name() -> String {
         "windows" => format!("anycomputer-cli-windows-{}.exe", std::env::consts::ARCH),
         os => format!("anycomputer-cli-{os}-{}.tar.gz", std::env::consts::ARCH),
     }
-}
-
-/// Check that the file was signed with our key, as this package of this version.
-/// Otherwise someone could offer an old release or the wrong package, with its
-/// real signature.
-fn verify(file: &[u8], signature: &str, key: &str, name: &str, version: &Version) -> anyhow::Result<()> {
-    let text = |base64: &str| anyhow::Ok(String::from_utf8(STANDARD.decode(base64)?)?);
-    let key = PublicKey::decode(&text(key)?)?;
-    let signature = Signature::decode(&text(signature)?)?;
-    key.verify(file, &signature, false).context("the download isn't signed by anycomputer, so it was not installed")?;
-    // The signature covers this comment: "timestamp:...\tfile:...\tversion:1.2.3".
-    let signed = |field: &str| {
-        let comment = signature.trusted_comment();
-        comment.split('\t').find_map(|f| f.strip_prefix(field)).unwrap_or("(none)").to_string()
-    };
-    let (signed_name, signed_version) = (signed("file:"), signed("version:"));
-    ensure!(
-        signed_name == name && signed_version.parse().ok().as_ref() == Some(version),
-        "the download is signed as {signed_name} {signed_version}, not {name} {version}, so it was not installed"
-    );
-    Ok(())
 }
 
 /// The executable is in a .tar.gz, which keeps its permissions for people who
@@ -138,8 +103,8 @@ fn move_over(new: &Path, _current: &Path) -> std::io::Result<()> {
     self_replace::self_replace(new)
 }
 
-fn replace_this_executable(new: &[u8]) -> anyhow::Result<()> {
-    let current = std::env::current_exe()?.canonicalize()?;
+/// `current` has to be the running one.
+fn replace_executable(current: &Path, new: &[u8]) -> anyhow::Result<()> {
     let replace = || -> std::io::Result<()> {
         // Next to the old one, where only those who may replace it can write.
         let path = current.with_extension(format!("new-{}", std::process::id()));
@@ -153,34 +118,10 @@ fn replace_this_executable(new: &[u8]) -> anyhow::Result<()> {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
             }
-            move_over(&path, &current)
+            move_over(&path, current)
         })();
         let _ = std::fs::remove_file(&path);
         result
     };
     replace().with_context(|| format!("can't replace {}", current.display()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Made for this test with `tauri signer generate` and
-    // `tauri signer sign --app-version 1.2.3`, which signed a file with "new\n".
-    const NAME: &str = "anycomputer-cli-test.tar.gz";
-    const KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEFGMzQ2RkJGQTExRkFBQUQKUldTdHFoK2h2MjgwcjJFcWNPMi9ha0x0VVBDMFlEbklHMHU4M3BFUTR2QjBaY2JQNzhoUGRYaTkK";
-    const SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTdHFoK2h2MjgwcjJZWTRCWmRHaURjbk1DU2Q3Z2ZZdXlJRCtJeUZ6OWN3Yk5Lb0F4T2ltOS9pdVIwWWo1bWdoVkJtL2tFdEhIMVFIOERDT3FVMThWbnVtYlI2Q21qM0FNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4ODQyNDEzCWZpbGU6YW55Y29tcHV0ZXItY2xpLXRlc3QudGFyLmd6CXZlcnNpb246MS4yLjMKOFBwdnRlY0xOOVhoT3k5WkE0SG1KK21VMGFtZndEQmVla1pMZGs3S25aUzlWTmpQdTlXQkpKcWNTa3gzVXpWKzJrSmpibmFDSC9pNDNOOW8xSyt3QXc9PQo=";
-
-    #[test]
-    fn accepts_only_the_right_file_and_version() {
-        let version = Version::new(1, 2, 3);
-        verify(b"new\n", SIGNATURE, KEY, NAME, &version).unwrap();
-
-        let error = verify(b"bad\n", SIGNATURE, KEY, NAME, &version).unwrap_err();
-        assert!(error.to_string().contains("isn't signed by anycomputer"), "{error}");
-        let error = verify(b"new\n", SIGNATURE, KEY, NAME, &Version::new(1, 2, 4)).unwrap_err();
-        assert!(error.to_string().contains("so it was not installed"), "{error}");
-        let error = verify(b"new\n", SIGNATURE, KEY, "another.tar.gz", &version).unwrap_err();
-        assert!(error.to_string().contains("signed as anycomputer-cli-test.tar.gz 1.2.3"), "{error}");
-    }
 }
