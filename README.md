@@ -375,8 +375,8 @@ keys" in Apple's Passwords app, which syncs it to your devices, and the secret
 `UPDATE_KEYS` of the GitHub environment `release`, which never shows it again.
 
 **Don't delete that entry.** Without the keys, installed copies can't be updated
-any more. On any Mac with this repository and `minisign` 2, copy its password and
-run:
+any more. On any Mac with this repository and `minisign` 2, run one of these. They
+ask you to copy the entry's password:
 
 - `scripts/update-keys.sh check` to see whether it is complete and right.
 - `scripts/update-keys.sh upload` to also give it to GitHub, such as after the

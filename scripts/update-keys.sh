@@ -4,7 +4,7 @@
 # "Release a version" in README.md. Runs on a Mac.
 #
 #   scripts/update-keys.sh new      make new keys, and save them in Passwords
-#   scripts/update-keys.sh check    whether the line copied from Passwords has the right keys
+#   scripts/update-keys.sh check    whether Passwords has the right keys
 #   scripts/update-keys.sh upload   the same, and give it to GitHub
 #   scripts/update-keys.sh switch <version>
 #                                   to the next keys, after the release that gave them to copies
@@ -61,6 +61,16 @@ check() { # <files with public keys>...; sets $secret to the line on the clipboa
   rm "$work"/*.key
   return 1
 }
+check_saved() { # <message> <files with public keys>...: has the person copy the saved line, until it is right
+  local message=$1
+  shift
+  while ask "$message"; ! check "$@"; do
+    message="$why
+
+Copy the password of the entry in Passwords again, then click Done. If it wasn't saved completely, click Cancel."
+  done
+}
+copy_entry="Copy the password of the entry \"anycomputer update keys\" in Passwords, then click Done."
 current=scripts/update-keys.pub
 next=scripts/next-update-keys.pub
 
@@ -89,20 +99,16 @@ Save it, and only then click Done. If you copied something else in between, clic
     # Only what was saved counts from here on.
     secret=
     clear_clipboard
-    message="Now copy the password of that entry in Passwords, then click Done. This checks that it was saved completely."
-    while ask "$message"; ! check "$work/public.txt"; do
-      message="$why
-
-Copy the password of \"$label\" in Passwords again, then click Done. If it wasn't saved completely, click Cancel, delete the entry and start again."
-    done
+    check_saved "Now copy the password of that entry in Passwords, then click Done. This checks that it was saved completely." \
+      "$work/public.txt"
     cp "$work/public.txt" $public
     for signature in minisig minisig2; do cp "$work/public-keys.$signature" $public.$signature; done
     echo "Passwords has the new update keys, and they sign correctly. Their public halves are in $public" ;;
   check)
-    check $current $next || fail "$why"
+    check_saved "$copy_entry" $current $next
     echo "The line has the keys in $found, and they sign correctly." ;;
   upload)
-    check $current || fail "$why"
+    check_saved "$copy_entry" $current
     printf %s "$secret" | gh secret set UPDATE_KEYS --repo anyusedev/anycomputer --env release
     echo "GitHub has the update keys, and they sign correctly." ;;
   switch)
