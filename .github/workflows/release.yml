@@ -11,7 +11,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # An exact version. Also in scripts/sign-packages.sh.
+  # An exact version.
   TAURI: npx -y @tauri-apps/cli@2.13.1
 
 # Only GitHub's own actions, and no caches, so that nobody else's code or
@@ -25,11 +25,10 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal -t aarch64-apple-darwin -t x86_64-apple-darwin
           rustup default stable
-          # Installed copies only accept updates signed with the other half of it.
-          ANYCOMPUTER_UPDATE_KEY=$(tr -d '\r' < scripts/update-key.pub)
-          export ANYCOMPUTER_UPDATE_KEY
-          jq -n '{plugins: {updater: {pubkey: env.ANYCOMPUTER_UPDATE_KEY}}}' > "$RUNNER_TEMP/release.json"
-          (cd app && $TAURI build --bundles app --target universal-apple-darwin --config "$RUNNER_TEMP/release.json" -- --locked)
+          # Installed copies only accept updates signed with the other halves of these.
+          . scripts/update-keys-lib.sh
+          export_build_keys
+          (cd app && $TAURI build --bundles app --target universal-apple-darwin -- --locked)
           for arch in aarch64 x86_64; do
             cargo build --release --locked -p anycomputer-cli --target $arch-apple-darwin
           done
@@ -58,11 +57,10 @@ jobs:
             libxdo-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libgbm-dev libegl-dev
           rustup toolchain install stable --profile minimal
           rustup default stable
-          # Installed copies only accept updates signed with the other half of it.
-          ANYCOMPUTER_UPDATE_KEY=$(tr -d '\r' < scripts/update-key.pub)
-          export ANYCOMPUTER_UPDATE_KEY
-          jq -n '{plugins: {updater: {pubkey: env.ANYCOMPUTER_UPDATE_KEY}}}' > "$RUNNER_TEMP/release.json"
-          (cd app && $TAURI build --bundles deb,appimage --config "$RUNNER_TEMP/release.json" -- --locked)
+          # Installed copies only accept updates signed with the other halves of these.
+          . scripts/update-keys-lib.sh
+          export_build_keys
+          (cd app && $TAURI build --bundles deb,appimage -- --locked)
           cargo build --release --locked -p anycomputer-cli
           scripts/package.sh target/release target/release/anycomputer packages
       - uses: actions/upload-artifact@v4
@@ -82,11 +80,10 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
-          # Installed copies only accept updates signed with the other half of it.
-          ANYCOMPUTER_UPDATE_KEY=$(tr -d '\r' < scripts/update-key.pub)
-          export ANYCOMPUTER_UPDATE_KEY
-          jq -n '{plugins: {updater: {pubkey: env.ANYCOMPUTER_UPDATE_KEY}}}' > release.json
-          (cd app && $TAURI build --bundles nsis --config ../release.json -- --locked)
+          # Installed copies only accept updates signed with the other halves of these.
+          . scripts/update-keys-lib.sh
+          export_build_keys
+          (cd app && $TAURI build --bundles nsis -- --locked)
           cargo build --release --locked -p anycomputer-cli
           scripts/package.sh target/release target/release/anycomputer.exe packages
       - uses: actions/upload-artifact@v4

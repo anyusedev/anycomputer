@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
 # Test updating end to end on this system: build the app and the CLI in an old
 # and a new version, serve the new one from this machine, and check that the old
-# ones turn into it. It uses a throwaway key, and needs a desktop (on Linux, an
-# X server). Don't run it while anycomputer is running: it uses the same port
+# ones turn into it. The update keys have changed since the old version, so it
+# has to install the version in between first. It uses throwaway keys, and needs minisign 2 and a desktop
+# (on Linux, an X server). Don't run it while anycomputer is running: it uses the same port
 # and, except on Linux, the same data folder.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 old=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+# The last version signed with the old keys, and the first that knows the new ones.
+change=98.0.0
 new=99.0.0
 port=8799
 # Without symbolic links: a Mac app in such a path doesn't restart itself.
 work=$(cd "$(mktemp -d)" && pwd -P)
 release=$work/release
+. scripts/update-keys-lib.sh
 cp Cargo.toml Cargo.lock "$work"
 tauri() { npx -y @tauri-apps/cli@2 "$@"; }
 
@@ -36,42 +40,75 @@ cleanup() {
 }
 trap cleanup EXIT
 
-tauri signer generate --ci -p test -w "$work/key" >/dev/null 2>&1
-ANYCOMPUTER_UPDATE_KEY=$(cat "$work/key.pub")
-ANYCOMPUTER_UPDATE_URL=http://127.0.0.1:$port/latest.json
-export ANYCOMPUTER_UPDATE_KEY ANYCOMPUTER_UPDATE_URL ANYCOMPUTER_UPDATE_TEST=1
+for name in old new other; do
+  mkdir "$work/keys-$name"
+  new_keys "$work/keys-$name"
+done
+old_latest=$(latest_name $(read_public_keys "$work/keys-old/public.txt"))
+new_latest=$(latest_name $(read_public_keys "$work/keys-new/public.txt"))
+export KEY_CHANGES=$work/key-changes
+mkdir "$KEY_CHANGES"
+export ANYCOMPUTER_UPDATE_URL=http://127.0.0.1:$port ANYCOMPUTER_UPDATE_TEST=1
 # In a file, as npx on Windows cuts arguments off at a line break.
 config=$work/config.json
-jq -n --arg url "$ANYCOMPUTER_UPDATE_URL" --arg key "$ANYCOMPUTER_UPDATE_KEY" \
-  '{plugins: {updater: {pubkey: $key, endpoints: [$url], dangerousInsecureTransportProtocol: true}}}' > "$config"
+echo '{"plugins": {"updater": {"dangerousInsecureTransportProtocol": true}}}' > "$config"
 
-build() { # <version> <folder for the packages>
+build() { # <version> <name of the keys that it accepts> <folder for the packages>
+  ANYCOMPUTER_PUBLIC_KEYS=$(read_public_keys "$work/keys-$2/public.txt")
+  export ANYCOMPUTER_PUBLIC_KEYS
   sed "s/^version = \".*\"$/version = \"$1\"/" "$work/Cargo.toml" > Cargo.toml
   rm -rf target/release/bundle
   case $os in macos) bundles=app ;; linux) bundles=appimage ;; windows) bundles=nsis ;; esac
   (cd app && tauri build --bundles "$bundles" --config "$config")
   cargo build --release -p anycomputer-cli
-  scripts/package.sh target/release "target/release/anycomputer$([ $os != windows ] || echo .exe)" "$2"
+  scripts/package.sh target/release "target/release/anycomputer$([ $os != windows ] || echo .exe)" "$3"
 }
 
-build "$old" "$work/old"
-build "$new" "$release"
-TAURI_SIGNING_PRIVATE_KEY=$(cat "$work/key") TAURI_SIGNING_PRIVATE_KEY_PASSWORD=test \
-  scripts/sign-packages.sh "$new" "$release" "http://127.0.0.1:$port"
-cat "$release/latest.json"
-if command -v minisign >/dev/null; then
-  scripts/verify-packages.sh "$new" "$release"
-  # Another key must not pass.
-  tauri signer generate --ci -p test -w "$work/other" >/dev/null 2>&1
-  if ANYCOMPUTER_UPDATE_KEY=$(cat "$work/other.pub") scripts/verify-packages.sh "$new" "$release"; then
-    echo "accepted the wrong key" >&2
+sign_packages() { # <version> <name of the keys to sign with> <folder> <address>
+  UPDATE_KEYS=$(cat "$work/keys-$2/secret.txt") scripts/sign-packages.sh "$1" "$3" "$4" 2> "$work/sign.log" \
+    || { cat "$work/sign.log"; return 1; }
+}
+
+build "$old" old "$work/old"
+build "$change" new "$release/change"
+# Also with the wrong keys, to mix the two: releases with only one signature of ours.
+latest=$release/change/$old_latest
+sign_packages "$change" other "$release/change" "$ANYCOMPUTER_UPDATE_URL/change"
+mv "$release/change/$(latest_name $(read_public_keys "$work/keys-other/public.txt"))" "$work/other.json"
+rm "$release/change/$new_latest"
+sign_packages "$change" old "$release/change" "$ANYCOMPUTER_UPDATE_URL/change"
+cp "$latest" "$work/good.json"
+mix() { # <field that isn't ours>
+  jq --arg field "$1" --slurpfile other "$work/other.json" \
+    '.platforms |= with_entries(.value[$field] = $other[0].platforms[.key][$field])' "$work/good.json" > "$work/$1.json"
+}
+mix signature
+mix post_quantum_signature
+jq 'del(.platforms[].post_quantum_signature)' "$work/good.json" > "$work/missing.json"
+
+scripts/verify-packages.sh "$change" "$release/change" "$work/keys-old/public.txt"
+for bad in signature post_quantum_signature missing; do
+  cp "$work/$bad.json" "$latest"
+  if scripts/verify-packages.sh "$change" "$release/change" "$work/keys-old/public.txt"; then
+    echo "accepted a bad release: $bad" >&2
     exit 1
   fi
-fi
+done
+cp "$work/good.json" "$latest"
+
+# The change goes into every later release.
+cp "$latest" "$KEY_CHANGES"
+build "$new" new "$release"
+sign_packages "$new" new "$release" "$ANYCOMPUTER_UPDATE_URL"
+scripts/verify-packages.sh "$new" "$release" "$work/keys-new/public.txt"
+ls "$release"
+latest=$release/$old_latest
+cmp "$latest" "$work/good.json"
+jq '.platforms[] |= map_values(.[:60])' "$latest" "$release/$new_latest"
 python3 -m http.server $port --bind 127.0.0.1 --directory "$release" 2>"$work/web.log" &
 web=$!
 for _ in $(seq 60); do
-  if curl -sf -o /dev/null "$ANYCOMPUTER_UPDATE_URL"; then break; fi
+  if curl -sf -o /dev/null "$ANYCOMPUTER_UPDATE_URL/$old_latest"; then break; fi
   sleep 0.5
 done
 
@@ -85,28 +122,48 @@ else
   tar -xzf "$work"/old/anycomputer-cli-*.tar.gz -C "$work/cli"
 fi
 "$cli" --version | grep -F "$old"
-# A package that was changed after signing must be refused.
-for cli_package in "$release"/anycomputer-cli-*; do
-  case $cli_package in *.sig) ;; *) break ;; esac
+refused() { # <why>: `update` must not install what is offered
+  if "$cli" update 2> "$work/error"; then echo "installed a bad update: $1" >&2; exit 1; fi
+  cat "$work/error"
+  grep -q "isn't signed by anycomputer" "$work/error"
+  "$cli" --version | grep -F "$old"
+}
+# One signature of ours is not enough.
+for bad in signature post_quantum_signature missing; do
+  cp "$work/$bad.json" "$latest"
+  refused "$bad"
+done
+cp "$work/good.json" "$latest"
+# Neither is a package that was changed after signing.
+for cli_package in "$release"/change/anycomputer-cli-*; do
+  case $cli_package in *.minisig*) ;; *) break ;; esac
 done
 cp "$cli_package" "$work/good"
 echo >> "$cli_package"
-if "$cli" update 2> "$work/error"; then echo "installed a changed package" >&2; exit 1; fi
-cat "$work/error"
-grep -q "isn't signed by anycomputer" "$work/error"
-"$cli" --version | grep -F "$old"
+refused "changed package"
 cp "$work/good" "$cli_package"
 if [ $os = windows ]; then
-  "$cli" update
+  "$cli" update | tee "$work/output"
 else
   # Through a link, from another folder.
   mkdir "$work/bin"
   ln -s ../cli/anycomputer "$work/bin/anycomputer"
-  (cd / && "$work/bin/anycomputer" update)
+  (cd / && "$work/bin/anycomputer" update) | tee "$work/output"
   [ -L "$work/bin/anycomputer" ]
 fi
+grep -F "from $old to $change" "$work/output"
+grep -F "from $change to $new" "$work/output"
 "$cli" --version | grep -F "$new"
 "$cli" update | grep "latest version"
+# It doesn't go back to an older version, whether that is announced as one or not.
+cp "$release/$new_latest" "$work/new.json"
+cp "$release/change/$new_latest" "$release/$new_latest"
+"$cli" update | grep "latest version"
+jq '.version = "100.0.0"' "$work/new.json" > "$release/$new_latest"
+if "$cli" update 2> "$work/error"; then echo "installed a version under another name" >&2; exit 1; fi
+grep "is signed as .* $new, not .* 100.0.0" "$work/error"
+"$cli" --version | grep -F "$new"
+cp "$work/new.json" "$release/$new_latest"
 
 echo "--- App"
 mkdir "$work/app"
@@ -132,8 +189,8 @@ mcp() { # <method> <params>; prints the reply, if the app answers
     ${session:+-H "Mcp-Session-Id: $session"} -D "$work/headers" \
     -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$1\",\"params\":$2}"
 }
-connect() { # <version>: wait up to two minutes for that version of the app to answer
-  for _ in $(seq 60); do
+connect() { # <version>: wait up to four minutes for that version of the app to answer
+  for _ in $(seq 120); do
     session=
     if [ -s "$data/token" ] && mcp initialize \
       '{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}' > "$work/reply" \
@@ -171,11 +228,28 @@ grep "Available.*automatic: true" "$work/app.log"
 if grep "Installing" "$work/app.log"; then echo "updated while an agent was active" >&2; exit 1; fi
 stop_app
 
-# Once no agent is active, it becomes the new version. Control was paused
-# before, so it still is.
+# It refuses a release with only one signature of ours, and stays what it is.
+for bad in signature post_quantum_signature; do
+  cp "$work/$bad.json" "$latest"
+  "$app" > "$work/app.log" 2>&1 &
+  connect "$old"
+  for _ in $(seq 60); do
+    if grep -q "Failed" "$work/app.log"; then break; fi
+    sleep 1
+  done
+  grep "Installing" "$work/app.log"
+  grep "Failed.*sign" "$work/app.log"
+  connect "$old"
+  stop_app
+done
+cp "$work/good.json" "$latest"
+
+# Once no agent is active, it becomes the new version, by way of the one that
+# changed the keys. Control was paused before, so it still is.
 echo '{"paused": true}' > "$data/settings.json"
 "$app" > "$work/app.log" 2>&1 &
 connect "$new"
+grep "Installing.*$change" "$work/app.log"
 act > "$work/reply"
 grep -i "paused" "$work/reply"
-echo "Updated from $old to $new, and still paused."
+echo "Updated from $old to $new by way of $change, and still paused."

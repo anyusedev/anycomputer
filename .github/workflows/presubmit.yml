@@ -240,9 +240,28 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # Ubuntu's minisign is too old for post-quantum signatures.
+      - name: Install minisign 2
+        run: |
+          get() { # <file> <SHA-256>
+            curl -sSfLO https://github.com/jedisct1/minisign/releases/download/2.0.1/$1
+            echo "$2 *$1" | sha256sum -c
+          }
+          cd "$RUNNER_TEMP"
+          case $RUNNER_OS in
+            macOS) brew install minisign ;;
+            Linux)
+              get minisign-2.0.1-linux.tar.gz a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d
+              tar -xzf minisign-2.0.1-linux.tar.gz
+              echo "$RUNNER_TEMP/minisign-linux/x86_64" >> "$GITHUB_PATH" ;;
+            Windows)
+              get minisign-2.0.1-win64.zip c96dba875b7b8ad9c0e5f1341182ee1854f03f8b0315dfd7faa39a9770297bf9
+              7z x minisign-2.0.1-win64.zip
+              echo "$RUNNER_TEMP\\minisign-win64\\x86_64" >> "$GITHUB_PATH" ;;
+          esac
       - if: runner.os == 'Linux'
         run: |
-          sudo apt-get update && sudo apt-get install -y $LINUX_DEPS xvfb minisign
+          sudo apt-get update && sudo apt-get install -y $LINUX_DEPS xvfb
           xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session scripts/test-update.sh
       - if: runner.os != 'Linux'
         run: scripts/test-update.sh

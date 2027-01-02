@@ -1,0 +1,13 @@
+[package]
+name = "anycomputer-release"
+description = "Check that a package is from an anycomputer release"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+minisign-verify = "0.3.2"
+semver.workspace = true
+serde.workspace = true
