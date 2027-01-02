@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
@@ -32,7 +32,8 @@ fn displays(main: MainThreadMarker) -> Vec<NSRect> {
 }
 
 impl Cover {
-    pub fn show(main: MainThreadMarker) -> Result<Self> {
+    pub fn show() -> Result<Self> {
+        let main = MainThreadMarker::new().context("not on the main thread")?;
         let app = NSApplication::sharedApplication(main);
         app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
         app.finishLaunching();
@@ -53,6 +54,15 @@ impl Cover {
                 .iter()
                 .zip(&self.frames)
                 .all(|(window, frame)| window.isVisible() && window.frame() == *frame)
+    }
+
+    /// Cover the displays as they are now. The old windows go last.
+    pub fn refit(&mut self) {
+        self.frames = displays(self.main);
+        let windows = self.frames.iter().map(|&frame| window(self.main, frame)).collect();
+        for old in std::mem::replace(&mut self.windows, windows) {
+            old.orderOut(None);
+        }
     }
 
     /// Let macOS draw and do its other work for a while.

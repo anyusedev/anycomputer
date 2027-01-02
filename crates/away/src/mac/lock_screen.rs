@@ -29,8 +29,9 @@ const FIELD: &str = "UserPasswordTextField";
 const BUTTON: &str = "LUIBUTTON_GO";
 const TEXT: &str = "anycomputer";
 
-/// Returns false if the password field isn't there yet.
-pub fn submit() -> Result<bool> {
+/// Returns false if the password field isn't there yet. Asks `go` before it
+/// enters anything, as the person may have come back.
+pub fn submit(go: impl Fn() -> bool) -> Result<bool> {
     let pid = Command::new("/usr/bin/pgrep").args(["-x", "-u", &uid(), "loginwindow"]).output()?;
     let pid = String::from_utf8(pid.stdout)?;
     let pid: i32 = pid.lines().next().and_then(|pid| pid.parse().ok()).context("there is no login window")?;
@@ -42,6 +43,9 @@ pub fn submit() -> Result<bool> {
     // SAFETY: a valid element.
     unsafe { AXUIElementSetMessagingTimeout(app.as_CFTypeRef(), 0.5) };
     let Some(field) = find(&app, FIELD, 0) else { return Ok(false) };
+    if !go() {
+        return Ok(false);
+    }
     let value = CFString::from_static_string(TEXT);
     let name = CFString::from_static_string("AXValue");
     // SAFETY: valid objects of the right types.
@@ -55,7 +59,7 @@ pub fn submit() -> Result<bool> {
     let action = CFString::from_static_string(action);
     // SAFETY: as above.
     let done = unsafe { AXUIElementPerformAction(target.as_CFTypeRef(), action.as_concrete_TypeRef()) };
-    println!("tried to unlock: {done}");
+    ensure!(done == 0, "the lock screen can't be used ({done})");
     Ok(true)
 }
 

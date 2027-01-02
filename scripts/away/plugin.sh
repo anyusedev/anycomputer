@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # PROTOTYPE. Install the plug-in that lets an allowed job unlock this Mac, or
 # remove it. Never install it on a Mac that somebody uses: a mistake could lock
-# them out, let somebody in, or damage their saved passwords.
+# them out, let somebody in, or damage their saved passwords. It has known holes:
+# see crates/away/README.md.
 #
 #   sudo scripts/away/plugin.sh install <AnycomputerAway.bundle> <anycomputer-guard> <uid> --this-mac-is-throwaway
 #   sudo "/Library/Application Support/anycomputer/away/plugin.sh" remove

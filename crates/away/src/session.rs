@@ -125,6 +125,11 @@ impl Session {
         self.state == State::Working
     }
 
+    /// Whether the Mac is still to be unlocked for the work.
+    pub fn is_unlocking(&self) -> bool {
+        matches!(self.state, State::Unlocking { .. })
+    }
+
     /// Whether to keep what a person types and clicks from the desktop. Never
     /// while the Mac is locked: they may be typing their password.
     pub fn keeps_input(&self, locked: bool) -> bool {

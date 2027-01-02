@@ -5,13 +5,21 @@
 //! locks the Mac as soon as the work ends or somebody touches it.
 //!
 //! It is two processes. The one that the app starts only waits for the other,
-//! and locks the Mac if that one is gone without having done so.
+//! and locks the Mac if that one gets stuck, or is gone without having done so.
 //!
 //! Its input: a line for each thing that the agent does, and `stop`. The end of
 //! the input means that the app is gone. Its output is for the log.
 
+#![warn(clippy::print_stdout)]
+
+#[cfg(unix)]
+mod guard;
 #[cfg(target_os = "macos")]
-mod mac;
+#[path = "mac/mod.rs"]
+mod os;
+#[cfg(all(unix, not(target_os = "macos")))]
+#[path = "pretend.rs"]
+mod os;
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -76,9 +84,9 @@ enum Edit {
 
 fn main() -> Result<()> {
     match Args::parse().command {
-        #[cfg(target_os = "macos")]
-        Command::Run(run) => std::process::exit(if run.worker { mac::work(&run)? } else { mac::supervise(&run)? }),
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(unix)]
+        Command::Run(run) => std::process::exit(if run.worker { guard::work(&run)? } else { guard::supervise(&run)? }),
+        #[cfg(not(unix))]
         Command::Run(Run { .. }) => anyhow::bail!("this only works on a Mac"),
         Command::Rule { edit, file, other } => {
             let read =

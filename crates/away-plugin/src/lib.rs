@@ -1,4 +1,5 @@
-//! PROTOTYPE. Never install this on a Mac that somebody uses.
+//! PROTOTYPE. Never install this on a Mac that somebody uses: any program of the
+//! user can get a yes out of it. See crates/away/README.md.
 //!
 //! The plug-in that macOS asks whether the screen may be unlocked without a
 //! password. It decides nothing itself: it asks the guard, and says no to

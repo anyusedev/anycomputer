@@ -15,8 +15,10 @@ anycomputer-away-plugin.workspace = true
 clap = { version = "4", features = ["derive"] }
 plist = "1"
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
@@ -48,3 +50,6 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSRunLoop",
     "NSString",
 ] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2"

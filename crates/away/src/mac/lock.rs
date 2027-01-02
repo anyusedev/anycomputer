@@ -35,12 +35,10 @@ pub fn can_lock() -> bool {
     LOCK.is_some()
 }
 
-pub fn lock() {
-    if let Some(lock) = *LOCK {
-        // SAFETY: it takes nothing.
-        let status = unsafe { lock() };
-        println!("locking: {status}");
-    }
+/// Ask macOS to lock. Only `is_locked` says whether it did.
+pub fn lock() -> i32 {
+    // SAFETY: it takes nothing.
+    LOCK.map_or(-1, |lock| unsafe { lock() })
 }
 
 fn session_flag(name: &'static str) -> Option<bool> {
