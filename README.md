@@ -18,6 +18,7 @@ your own agent.
 | `crates/cli` | `anycomputer` binary: headless server over stdio or HTTP |
 | `app/src-tauri` | Desktop app: tray menu, pause hotkey, HTTP server, window with connection details and a live activity log |
 | `app/ui` | The app window (plain HTML/JS, no build step) |
+| `mcpb` | The manifest of the [extension for Claude Desktop](#claude-desktop), which starts the CLI |
 
 The safety checks below are in the platform layer, on the computer being
 controlled, so a remote caller can't skip them. What differs between systems
@@ -81,7 +82,10 @@ downscaled screenshots → full resolution. Failures come back as tool errors
   **Ctrl+Shift+Esc** (Linux). The hotkey only pauses; resuming is a
   deliberate click.
 - **Human takeover**: if the pointer moves between agent actions (you
-  grabbed the mouse), control pauses until you resume.
+  grabbed the mouse), control pauses until you resume. The
+  [extension for Claude Desktop](#claude-desktop) has this off by default.
+- **Cancelling stops an action halfway**: when the MCP client cancels a call,
+  it ends within about a second, and held keys and buttons are let go.
 - **Agents can't operate the app itself**: clicks, drags and scrolls on its
   window are refused, and so is typing while it has focus. Otherwise an agent
   could click Resume or reveal the token. While paused, every action
@@ -114,21 +118,25 @@ can update themselves. The builds in the next section can't.
 - **CLI**: run `anycomputer update`. Servers that are already running keep the
   old version until your MCP client starts them again.
 
-Both only install files that are signed with the project's update key, for the
-version that was announced. The most an agent can do is click the tray menu, and
-so install that release earlier.
+- **Extension for Claude Desktop**: it doesn't update itself. Install the
+  `.mcpb` file of the new release over it.
+
+The app and the CLI only install files that are signed with the project's update
+key, for the version that was announced. The most an agent can do is click the
+tray menu, and so install that release earlier.
 
 After an update, agents that were connected to the app have to connect again.
 
 ## Download a build
 
 Every push to `main` and every pull request runs the `presubmit` GitHub
-Actions workflow. Its run page has three artifacts:
+Actions workflow. Its run page has four artifacts:
 
 - `anycomputer-macos`: a universal (Apple Silicon + Intel) `.dmg`, the
   same app as a `.tar.gz`, and the CLI.
 - `anycomputer-windows`: an x64 installer (`-setup.exe`) and the CLI.
 - `anycomputer-linux`: `.deb`, AppImage, and the CLI.
+- `anycomputer-mcpb`: the [extension for Claude Desktop](#claude-desktop).
 
 The macOS app is ad-hoc signed, not notarized, so macOS blocks the
 downloaded copy ("damaged" or "unidentified developer"). After copying the
@@ -184,7 +192,8 @@ cargo run -p anycomputer-cli --release -- http --port 8765
 
 `http` prints a fresh token unless you pass `--token` or set
 `ANYCOMPUTER_TOKEN`. Other flags: `--display <index>`, `--max-width`,
-`--max-height`, `--no-takeover-detection`.
+`--max-height`, `--no-takeover-detection` (or
+`ANYCOMPUTER_NO_TAKEOVER_DETECTION=true`).
 
 ### macOS permissions
 
@@ -234,6 +243,34 @@ windows. Full Wayland input needs libei/RemoteDesktop portal support (see
 the roadmap).
 
 ## Connect an agent
+
+### Claude Desktop
+
+Download `anycomputer.mcpb` from the
+[latest release](https://github.com/anyusedev/anycomputer/releases/latest), and
+drag it onto **Settings → Extensions** in Claude Desktop. It has everything in
+it, for macOS and Windows, so the app isn't needed.
+
+- **macOS permissions**: the first time Claude takes a screenshot or clicks,
+  macOS asks for the [two permissions](#macos-permissions). Claude Desktop
+  starts the server as a program of its own, so allow **anycomputer**, not
+  Claude. After allowing it to record the screen, restart Claude Desktop. If
+  you also have the app, macOS lists the two separately.
+- **To stop Claude**, stop its reply. If an action still goes on, turn off the
+  extension: we haven't checked that Claude Desktop cancels a running action.
+  As with the other clients that use stdio, there is no frame around the
+  screen, pause button or log.
+- **Moving the mouse doesn't pause control**, unlike elsewhere, because you
+  move it to approve what Claude does. If you let Claude use the tools without
+  asking, turn off **Keep going when you move the mouse** in the extension's
+  settings. Once Claude has used the mouse, it then checks before each action
+  whether you moved it. If so, it refuses to go on until you turn the extension
+  off and on again.
+- **Claude can click in Claude Desktop too**, including on its settings and
+  approval buttons, as far as Claude Desktop lets it. Keep that in mind before
+  you allow clicks without asking.
+
+### Other agents
 
 The app's window shows these with your token filled in.
 
@@ -328,6 +365,10 @@ Xvfb, and on Windows. Checked by hand only, on macOS 27: the on-screen
 indicator, and the refusals without the two permissions. Not tested yet:
 several monitors, and scaled displays on Windows.
 
+`scripts/test-mcpb.mjs` unpacks the extension for Claude Desktop and starts its
+server with the code that Claude Desktop uses for that, and takes a screenshot.
+CI runs it on macOS and Windows.
+
 `scripts/test-update.sh` builds an old and a new version and checks that the old
 app and CLI turn into the new ones: not while an agent is active, not with a
 changed file, and without forgetting that control was paused. CI runs it on
@@ -341,8 +382,9 @@ restarts; the one to control the Mac takes effect immediately.
 1. Raise `version` in `Cargo.toml` and merge that.
 2. Run the [release workflow](https://github.com/anyusedev/anycomputer/actions/workflows/release.yml)
    on `main`. Once it has built everything, approve the `sign` job. That signs
-   and notarizes the Mac app and CLI, signs all packages with the update key,
-   checks them, and drafts a release.
+   and notarizes the Mac app and CLI, puts the CLI into the extension for Claude
+   Desktop, signs the other packages with the update key, checks them, and drafts
+   a release.
 3. Try the draft's files, then publish it. Installed copies update to it from
    then on.
 

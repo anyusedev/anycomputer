@@ -36,9 +36,15 @@ enum Transport {
 impl Client {
     /// Start the `anycomputer` binary and talk to it over stdio.
     pub fn stdio(args: &[&str]) -> Self {
+        Self::stdio_with(args, &[])
+    }
+
+    /// The same, with environment variables.
+    pub fn stdio_with(args: &[&str], env: &[(&str, &str)]) -> Self {
         let mut server = Command::new(env!("CARGO_BIN_EXE_anycomputer"))
             .arg("stdio")
             .args(args)
+            .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -130,6 +136,12 @@ impl Client {
         let params = json!({"name": tool, "arguments": arguments});
         self.send(json!({"jsonrpc": "2.0", "id": self.next_id, "method": "tools/call", "params": params}));
         self.next_id += 1;
+    }
+
+    /// Cancel the call that `start_call` started last.
+    pub fn cancel_call(&mut self) {
+        let params = json!({"requestId": self.next_id - 1});
+        self.send(json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": params}));
     }
 
     /// Call a tool that must succeed.

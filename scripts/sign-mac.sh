@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Sign and notarize the Mac app and CLI, and pack them for a release.
+# Sign and notarize the Mac app and CLI, and pack them for a release. The CLI
+# also goes into the extension for Claude Desktop, with the one for Windows.
 #
 #   scripts/sign-mac.sh <folder with anycomputer.app and anycomputer> <version> <folder for the packages>
+#
+# The last folder has to have anycomputer-cli-windows-x86_64.exe already.
 #
 # Needs a Developer ID Application certificate with its private key, as base64 of
 # a .p12 file, in APPLE_CERTIFICATE, and its APPLE_CERTIFICATE_PASSWORD. For the
@@ -20,6 +23,7 @@ fail() { echo "$*" >&2; exit 1; }
 for file in anycomputer.app anycomputer; do
   if [ ! -e "$unsigned/$file" ] || [ -L "$unsigned/$file" ]; then fail "$unsigned/$file is missing, or a link."; fi
 done
+[ -f "$packages/anycomputer-cli-windows-x86_64.exe" ] || fail "The CLI for Windows is missing."
 
 # The keychains that are searched now, to put them back in the end.
 list=$(security list-keychains -d user | sed 's/^ *"//; s/"$//')
@@ -71,7 +75,7 @@ notarize() { # <file>
 
 # --- The app and the CLI
 
-mkdir -p "$work/both" "$work/bundle/macos" "$work/bundle/dmg" "$work/disk" "$work/check" "$work/mounted"
+mkdir -p "$work/both" "$work/bundle/macos" "$work/bundle/dmg" "$work/disk" "$work/check" "$work/check-mcpb" "$work/mounted"
 ditto "$unsigned/anycomputer.app" "$work/both/anycomputer.app"
 install -m 755 "$unsigned/anycomputer" "$work/both/anycomputer"
 app=$work/both/anycomputer.app
@@ -94,6 +98,7 @@ notarize "$dmg"
 rm "$work/notarization.p8"
 xcrun stapler staple -q "$dmg"
 scripts/package.sh "$work" "$work/both/anycomputer" "$packages"
+scripts/package-mcpb.sh "$work/both/anycomputer" "$packages/anycomputer-cli-windows-x86_64.exe" "$packages/anycomputer.mcpb"
 
 # --- What Macs check before they open it, on the copies that people download
 
@@ -113,6 +118,8 @@ tar -xzf "$packages/anycomputer-macos.app.tar.gz" -C "$work/check"
 tar -xzf "$packages/anycomputer-cli-macos.tar.gz" -C "$work/check"
 check_app "$work/check/anycomputer.app"
 check "$work/check/anycomputer" $cli_id
+unzip -q "$packages/anycomputer.mcpb" -d "$work/check-mcpb"
+check "$work/check-mcpb/server/anycomputer" $cli_id
 check "$packages/anycomputer-macos.dmg" $app_id.dmg
 spctl --assess --type open --context context:primary-signature "$packages/anycomputer-macos.dmg"
 xcrun stapler validate -q "$packages/anycomputer-macos.dmg"

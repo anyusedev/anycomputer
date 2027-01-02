@@ -1,0 +1,55 @@
+{
+  "manifest_version": "0.3",
+  "name": "anycomputer",
+  "display_name": "anycomputer",
+  "version": "set by scripts/package-mcpb.sh",
+  "description": "Let Claude see this computer's screen and use its mouse and keyboard.",
+  "long_description": "Claude can take screenshots of this computer, and use its mouse and keyboard in any app.\n\n**To stop Claude**, stop its reply. If something still goes on, turn off this extension. Moving the mouse doesn't stop it, unless you turn off *Keep going when you move the mouse*. Nothing on the screen shows that Claude is in control: the frame, the pause button and the log are only in the anycomputer app.\n\n**On a Mac**, it needs macOS 15 or later and two permissions. The first time Claude takes a screenshot or clicks, macOS asks for them on behalf of **anycomputer**: allow it in System Settings > Privacy & Security. After allowing it to record the screen, restart Claude Desktop.",
+  "author": { "name": "anyusedev", "url": "https://github.com/anyusedev" },
+  "repository": { "type": "git", "url": "https://github.com/anyusedev/anycomputer" },
+  "documentation": "https://github.com/anyusedev/anycomputer#claude-desktop",
+  "support": "https://github.com/anyusedev/anycomputer/issues",
+  "license": "AGPL-3.0-only",
+  "keywords": ["computer use", "screenshot", "mouse", "keyboard"],
+  "icon": "icon.png",
+  "compatibility": { "platforms": ["darwin", "win32"] },
+  "server": {
+    "type": "binary",
+    "entry_point": "server/anycomputer",
+    "mcp_config": {
+      "command": "${__dirname}/server/anycomputer",
+      "args": ["stdio"],
+      "env": { "ANYCOMPUTER_NO_TAKEOVER_DETECTION": "${user_config.ignore_takeover}" },
+      "platform_overrides": {
+        "win32": { "command": "${__dirname}/server/anycomputer.exe" }
+      }
+    }
+  },
+  "user_config": {
+    "ignore_takeover": {
+      "type": "boolean",
+      "title": "Keep going when you move the mouse",
+      "description": "You move the mouse to approve what Claude does, so that doesn't stop it. Turn this off only if Claude may use these tools without asking. Once Claude has used the mouse, it then checks before each action whether you moved it, and if so refuses to go on until you turn this extension off and on again.",
+      "default": true
+    }
+  },
+  "tools": [
+    { "name": "computer_screenshot", "description": "Take a screenshot" },
+    { "name": "computer_zoom", "description": "View part of the screen at full resolution" },
+    { "name": "computer_left_click", "description": "Click" },
+    { "name": "computer_right_click", "description": "Right-click" },
+    { "name": "computer_middle_click", "description": "Middle-click" },
+    { "name": "computer_double_click", "description": "Double-click" },
+    { "name": "computer_triple_click", "description": "Triple-click" },
+    { "name": "computer_mouse_move", "description": "Move the pointer" },
+    { "name": "computer_left_click_drag", "description": "Drag" },
+    { "name": "computer_left_mouse_down", "description": "Press the mouse button" },
+    { "name": "computer_left_mouse_up", "description": "Release the mouse button" },
+    { "name": "computer_scroll", "description": "Scroll" },
+    { "name": "computer_type", "description": "Type text" },
+    { "name": "computer_key", "description": "Press keys" },
+    { "name": "computer_hold_key", "description": "Hold a key down" },
+    { "name": "computer_wait", "description": "Wait" },
+    { "name": "computer_cursor_position", "description": "Find the pointer" }
+  ]
+}

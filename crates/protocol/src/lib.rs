@@ -25,6 +25,7 @@ pub const ACTIONS: &[&str] = include!(concat!(env!("OUT_DIR"), "/actions.rs"));
 /// A computer that an agent can see and control.
 #[async_trait::async_trait]
 pub trait Computer: Send + Sync {
+    /// Dropping the future cuts the action short.
     async fn perform(&self, request: PerformRequest) -> PerformResponse;
 }
 

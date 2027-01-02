@@ -3,12 +3,16 @@
 use anycomputer_protocol::v1;
 use anycomputer_protocol::v1::error::Code;
 
+/// The app can resume control. The CLI can't, so it has to be started again.
+const RESUME: &str = "ask them to resume it in the anycomputer app or, without the app, to restart this MCP server \
+    (in Claude Desktop: turn the anycomputer extension off and on again), then take a new screenshot";
+
 /// Worded for the model to act on. Callers get it as a [`v1::Error`].
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum Error {
-    #[error("control of this computer is paused by the user; ask them to resume it, then take a new screenshot")]
+    #[error("control of this computer is paused by the user; {RESUME}")]
     Paused,
-    #[error("the user moved the mouse, so agent control was paused; ask them to resume it, then take a new screenshot")]
+    #[error("the user moved the mouse, so agent control was paused; {RESUME}")]
     Takeover,
     #[error("coordinate ({x}, {y}) is outside the screenshot ({width}x{height})")]
     OutOfBounds { x: i32, y: i32, width: u32, height: u32 },

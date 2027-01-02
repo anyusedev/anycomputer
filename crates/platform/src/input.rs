@@ -17,7 +17,8 @@ use crate::keys::Chord;
 use crate::os::{Current, Os};
 
 type Job = Box<dyn FnOnce(&mut Enigo, &Stop) -> Result<(), Error> + Send>;
-type JobSender = mpsc::Sender<(Job, oneshot::Sender<Result<(), Error>>)>;
+type Reply = oneshot::Sender<Result<(), Error>>;
+type JobSender = mpsc::Sender<(Job, Reply)>;
 
 /// Handle to the input thread. The thread is started on first use, and
 /// again after a failed start, so the server can come up (and take
@@ -26,18 +27,22 @@ type JobSender = mpsc::Sender<(Job, oneshot::Sender<Result<(), Error>>)>;
 #[derive(Default)]
 pub struct Input {
     state: Mutex<Starter>,
-    stop: Arc<Stop>,
+    stopping: Arc<AtomicBool>,
 }
 
-/// Set when the server is stopping. Actions that take a while check it as they
-/// go, so that stopping the server also stops the agent's input.
-#[derive(Default)]
-struct Stop(AtomicBool);
+/// Whether to cut a job short: because the server is stopping, or because
+/// nobody waits for the job any more. Actions that take a while check it as
+/// they go, so that the agent's input stops too.
+struct Stop<'a> {
+    server: &'a AtomicBool,
+    reply: &'a Reply,
+}
 
-impl Stop {
+impl Stop<'_> {
     fn check(&self) -> Result<(), Error> {
-        if self.0.load(Ordering::SeqCst) {
-            return Err(Error::Input("the server is stopping".into()));
+        check_server(self.server)?;
+        if self.reply.is_closed() {
+            return Err(Error::Input("the action was cancelled".into()));
         }
         Ok(())
     }
@@ -57,6 +62,13 @@ impl Stop {
     }
 }
 
+fn check_server(stopping: &AtomicBool) -> Result<(), Error> {
+    if stopping.load(Ordering::SeqCst) {
+        return Err(Error::Input("the server is stopping".into()));
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct Starter {
     tx: Option<JobSender>,
@@ -71,7 +83,7 @@ impl Input {
     /// Accessibility permission is not granted).
     fn sender(&self) -> Result<JobSender, Error> {
         let mut state = self.state.lock().unwrap();
-        self.stop.check()?;
+        check_server(&self.stopping)?;
         if let Some(tx) = &state.tx {
             return Ok(tx.clone());
         }
@@ -81,9 +93,9 @@ impl Input {
         if !prompt {
             Current::check_input()?;
         }
-        let (tx, rx) = mpsc::channel::<(Job, oneshot::Sender<Result<(), Error>>)>();
+        let (tx, rx) = mpsc::channel::<(Job, Reply)>();
         let (ready_tx, ready_rx) = mpsc::channel();
-        let stop = self.stop.clone();
+        let stopping = self.stopping.clone();
         let thread = thread::Builder::new()
             .name("input".into())
             .spawn(move || {
@@ -99,7 +111,9 @@ impl Input {
                     }
                 };
                 for (job, reply) in rx {
-                    let _ = reply.send(stop.check().and_then(|()| job(&mut enigo, &stop)));
+                    let stop = Stop { server: &stopping, reply: &reply };
+                    let result = stop.check().and_then(|()| job(&mut enigo, &stop));
+                    let _ = reply.send(result);
                 }
             })
             .map_err(|e| Error::Input(e.to_string()))?;
@@ -115,7 +129,7 @@ impl Input {
     /// and only gives them back here. If processes exit without this, the X
     /// server runs out of them, and then refuses new input connections.
     pub fn close(&self) {
-        self.stop.0.store(true, Ordering::SeqCst);
+        self.stopping.store(true, Ordering::SeqCst);
         let mut state = self.state.lock().unwrap();
         state.tx = None;
         if let Some(thread) = state.thread.take() {
@@ -123,6 +137,7 @@ impl Input {
         }
     }
 
+    /// Run a job on the input thread. Dropping this future cuts the job short.
     async fn run(
         &self,
         job: impl FnOnce(&mut Enigo, &Stop) -> Result<(), Error> + Send + 'static,

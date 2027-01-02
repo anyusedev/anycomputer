@@ -15,9 +15,11 @@ use anycomputer_protocol::v1::{
 };
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock};
-use rmcp::{ErrorData, ServerHandler, schemars, tool, tool_handler, tool_router};
+use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock};
+use rmcp::service::RequestContext;
+use rmcp::{ErrorData, RoleServer, ServerHandler, schemars, tool, tool_handler, tool_router};
 use serde::Deserialize;
 
 const MAX_WAIT_SECS: f64 = 30.0;
@@ -308,7 +310,25 @@ impl ComputerUseServer {
         server's own indicator: ignore it; clicks pass through it. Take a new screenshot after actions \
         to check their effect. If a tool says control is paused, stop and ask the user to resume it."
 )]
-impl ServerHandler for ComputerUseServer {}
+impl ServerHandler for ComputerUseServer {
+    /// Like the one that `tool_handler` makes, but it drops the call when the
+    /// client cancels it, e.g. because the user stopped the agent. That cuts
+    /// the action short.
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let cancelled = context.ct.clone();
+        let tools = Self::tool_router();
+        let call = ToolCallContext::new(self, request, context);
+        tokio::select! {
+            result = tools.call(call) => result,
+            // Nobody gets this answer.
+            _ = cancelled.cancelled() => Err(ErrorData::internal_error("cancelled", None)),
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -321,7 +341,6 @@ mod tests {
     };
     use prost::Message;
     use rmcp::ServiceExt;
-    use rmcp::model::CallToolRequestParams;
     use serde_json::{Value, json};
 
     use super::*;
