@@ -8,10 +8,20 @@ on:
 
 concurrency:
   group: presubmit-${{ github.ref }}
-  cancel-in-progress: true
+  # On main, let it finish and save its caches.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Few jobs can run on macOS at once, for all pull requests together: 5 on
+# GitHub's free plan. So keep those jobs few and short.
+#
+# A pull request has to be up to date to be merged, so what gets to main has just
+# passed here. A push to main only runs the jobs that build, to save their caches.
+# Only main saves them: GitHub keeps 10 GB, which those of a few pull requests
+# would fill.
 env:
   CARGO_TERM_COLOR: always
+  # Makes for smaller caches.
+  CARGO_PROFILE_DEV_DEBUG: 0
   LINUX_DEPS: >-
     libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
     libxdo-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libgbm-dev libegl-dev
@@ -42,6 +52,8 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
       # Before the system libraries are installed: the MCP layer must build without them.
       - run: cargo clippy -p anycomputer-mcp --all-targets -- -D warnings
@@ -58,6 +70,8 @@ jobs:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -67,8 +81,7 @@ jobs:
         run: npx -y @tauri-apps/cli@2 build --target universal-apple-darwin
       - name: Build CLI (universal)
         run: |
-          cargo build --release -p anycomputer-cli --target aarch64-apple-darwin
-          cargo build --release -p anycomputer-cli --target x86_64-apple-darwin
+          cargo build --release -p anycomputer-cli --target aarch64-apple-darwin --target x86_64-apple-darwin
           mkdir -p dist
           lipo -create -output dist/anycomputer \
             target/aarch64-apple-darwin/release/anycomputer \
@@ -95,10 +108,33 @@ jobs:
         with:
           name: anycomputer-macos
           path: dist/*
+      # For macos-versions, which then needs no compiler. The tests start the CLI
+      # by its full path, which is the same on every runner.
+      - name: Build the tests
+        run: |
+          cargo test --workspace --no-run --message-format json-render-diagnostics \
+            --target aarch64-apple-darwin --target x86_64-apple-darwin > built.json
+          for arch in arm64:aarch64 x86_64:x86_64; do
+            folder=target/${arch#*:}-apple-darwin
+            rm -rf tests
+            mkdir tests
+            jq -r --arg folder "/$folder/" 'select(.executable and .profile.test and (.executable | contains($folder)))
+              | "\(.executable)\t\(.target.name)"' built.json | while IFS=$'\t' read -r file name; do
+              [ ! -e "tests/$name" ] || { echo "::error::Two tests are called $name."; exit 1; }
+              cp "$file" "tests/$name"
+            done
+            tar -czvf tests-${arch%:*}.tar.gz tests $folder/debug/anycomputer
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anycomputer-macos-tests
+          path: tests-*.tar.gz
+          if-no-files-found: error
 
-  # The tests, and the app built above, on every macOS version we support.
+  # What was built above, on every macOS version we support.
   macos-versions:
-    needs: macos
+    needs: [macos, mcpb]
+    if: github.event_name != 'push'
     strategy:
       fail-fast: false
       matrix:
@@ -108,13 +144,21 @@ jobs:
     steps:
       - run: sw_vers
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - uses: actions/download-artifact@v4
         with:
-          name: anycomputer-macos
+          pattern: anycomputer-{macos,macos-tests,mcpb}
           path: dist
+          merge-multiple: true
+      - name: Test
+        run: |
+          tar -xzf dist/tests-$(uname -m).tar.gz
+          for test in tests/*; do
+            echo "--- $test"
+            "$test"
+          done
       - name: Check that the app and the CLI start
         run: |
           tar -xzf dist/anycomputer-cli-macos.tar.gz
@@ -147,9 +191,11 @@ jobs:
           sudo pkill -x tccd || true
       # Drives the runner's real pointer and keyboard, through the CLI and the app.
       - name: End-to-end test on the desktop
+        run: ANYCOMPUTER_APP="$PWD/anycomputer.app/Contents/MacOS/anycomputer-app" tests/desktop --ignored
+      - name: Test the extension for Claude Desktop
         run: |
-          ANYCOMPUTER_APP="$PWD/anycomputer.app/Contents/MacOS/anycomputer-app" \
-            cargo test -p anycomputer-cli --test desktop -- --ignored
+          npm install --no-audit --no-fund --prefix mcpb-tools @anthropic-ai/mcpb@2.1.2
+          node scripts/test-mcpb.mjs mcpb-tools dist/anycomputer.mcpb
 
   linux:
     runs-on: ubuntu-24.04
@@ -158,6 +204,8 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y $LINUX_DEPS
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -196,6 +244,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -259,13 +309,11 @@ jobs:
           name: anycomputer-mcpb
           path: dist/*
 
+  # On macOS, macos-versions does this.
   mcpb-test:
     needs: mcpb
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    if: github.event_name != 'push'
+    runs-on: windows-latest
     defaults:
       run:
         shell: bash
@@ -299,6 +347,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Get minisign
         run: |
           scripts/get-minisign.sh "$RUNNER_TEMP/minisign"
@@ -311,9 +361,10 @@ jobs:
         run: scripts/test-update.sh
 
   # The only check that `main` requires: every other job has to be in `needs`.
-  # It always runs, as GitHub counts a required check that is skipped as passed.
+  # It always runs, as GitHub counts a required check that is skipped as passed,
+  # except after a push to main, where nothing is left to merge and jobs are skipped.
   all-passed:
-    if: always()
+    if: always() && github.event_name != 'push'
     needs: [protocol, check, macos, macos-versions, linux, windows, mcpb, mcpb-test, update]
     runs-on: ubuntu-24.04
     steps:
